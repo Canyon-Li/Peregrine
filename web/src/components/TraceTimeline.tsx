@@ -37,7 +37,7 @@ export default function TraceTimeline({
             display: 'flex',
             gap: 10,
             padding: '4px 0',
-            fontSize: 12.5,
+            fontSize: 12,
             alignItems: 'baseline',
           }}
         >

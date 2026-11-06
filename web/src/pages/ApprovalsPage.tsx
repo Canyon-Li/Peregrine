@@ -173,7 +173,7 @@ export default function ApprovalsPage(): React.JSX.Element {
     <PageShell
       title="审批"
       subtitle="审查敏感操作；所有审批都在这里集中处理。"
-      maxWidth={1360}
+      maxWidth={1120}
     >
       <section className="approvals-section">
         <h2 className="approvals-section__title">
