@@ -6,6 +6,7 @@ run.fork 从任意终态 Run 的任意事件点重开一条岔路（新会话 + 
 完整执行链由 ConversationService.fork 收口，与 dispatch / recover 同路径；
 ``mode`` 参数区分「重来」（restart，默认，工具重新执行）与「重放」
 （replay，工具结果沿用历史、模型输入取自请求存档，零副作用）。
+run.delete 删除一个终态 Run，并级联清理请求存档与相关分叉血缘。
 """
 
 from __future__ import annotations
@@ -219,6 +220,45 @@ async def run_fork(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
     }
 
 
+async def run_delete(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
+    """删除一个终态 Run，并级联清理请求存档与相关分叉记录（不留孤儿）。
+
+    级联范围（见 .scratch/trace-time-machine/spec.md“级联清理”）：
+    - 本 Run 的请求存档（``model_request_archives``）；
+    - 以本 Run 为父的分叉 Run：运行库与 Trace 库两侧的分叉血缘置空，
+      分叉副本会话的 Run 级来源指针置空（会话级来源保留——源会话仍在）；
+    - 本 Run 自身的运行库记录与 Trace 记录（含事件）。
+
+    仅允许删除终态 Run；检查点与审批记录按既有 V1 生命周期保留为审计
+    历史（它们的 store 没有删除语义，不在本工单范围）。
+    """
+
+    run_id = _require_str(params, "run_id")
+    application = ctx.application
+    run = await application.run_manager.get_run(run_id)
+    if run is None:
+        raise JsonRpcError(RESOURCE_NOT_FOUND, "run not found")
+    if run.status not in TERMINAL_STATUSES:
+        raise JsonRpcError(
+            INVALID_STATE,
+            f"only a terminal run can be deleted (current: {run.status.value})",
+        )
+
+    # 1) 请求存档：本 Run 的存档随 Run 删除。
+    await application.request_archive_store.delete_run(run.id)
+    # 2) 分叉血缘：以本 Run 为父的子分叉 Run，两侧注册表同步清空指针；
+    #    分叉副本会话的 Run 级来源同步置空（源会话级来源保留）。
+    await application.run_store.clear_fork_lineage_for_parents((run.id,))
+    await application.trace_store.clear_fork_lineage_for_parents((run.id,))
+    await application.conversation_store.clear_fork_provenance_by_source_run(
+        run.id
+    )
+    # 3) Run 本体：Trace 侧（含事件）与运行库记录一并删除。
+    await application.trace_store.delete(run.id)
+    await application.run_store.delete(run.id)
+    return {"deleted": True, "run_id": run.id}
+
+
 def _require_str(params: dict[str, Any], key: str) -> str:
     value = params.get(key)
     if not isinstance(value, str) or not value:
@@ -243,3 +283,4 @@ def register(dispatcher: RpcDispatcher) -> None:
     dispatcher.register("run.interrupt", run_interrupt)
     dispatcher.register("run.recover", run_recover)
     dispatcher.register("run.fork", run_fork)
+    dispatcher.register("run.delete", run_delete)

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -299,6 +299,69 @@ class SQLiteRunStore:
         if run is None:
             raise KeyError(f"Run 不存在：{run_id}")
         return run
+
+    async def list_ids_for_conversation(
+        self,
+        conversation_id: str,
+    ) -> tuple[str, ...]:
+        """返回会话下全部 Run 的 ID（不分页；删除级联清理用）。"""
+
+        async with self._connect() as database:
+            cursor = await database.execute(
+                "SELECT run_id FROM runs WHERE conversation_id = ?",
+                (
+                    _required_identifier(
+                        conversation_id, "conversation_id"
+                    ),
+                ),
+            )
+            rows = await cursor.fetchall()
+        return tuple(row["run_id"] for row in rows)
+
+    async def clear_fork_lineage_for_parents(
+        self,
+        parent_run_ids: Sequence[str],
+    ) -> int:
+        """清除以指定 Run 为父的分叉血缘（父 Run 被删除时级联调用）。
+
+        子分叉 Run 的三个分叉字段一并置回 NULL，避免指向已删除父 Run 的
+        悬空指针。返回被清理的行数。
+        """
+
+        unique = list(
+            dict.fromkeys(
+                _required_identifier(run_id, "run_id")
+                for run_id in parent_run_ids
+                if run_id and run_id.strip()
+            )
+        )
+        if not unique:
+            return 0
+        placeholders = ", ".join("?" for _ in unique)
+        async with self._connect() as database:
+            cursor = await database.execute(
+                f"""
+                UPDATE runs
+                SET forked_from_run_id = NULL,
+                    fork_event_sequence = NULL,
+                    fork_message_boundary = NULL
+                WHERE forked_from_run_id IN ({placeholders})
+                """,
+                unique,
+            )
+            await database.commit()
+        return cursor.rowcount if cursor.rowcount is not None else 0
+
+    async def delete(self, run_id: str) -> bool:
+        """删除 Run 记录，并返回是否实际删除。"""
+
+        async with self._connect() as database:
+            cursor = await database.execute(
+                "DELETE FROM runs WHERE run_id = ?",
+                (_required_identifier(run_id, "run_id"),),
+            )
+            await database.commit()
+        return cursor.rowcount > 0
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:

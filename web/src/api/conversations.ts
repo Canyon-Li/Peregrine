@@ -9,17 +9,28 @@ import type {
   SendMessageResponse,
 } from './types'
 
-export async function listConversations(limit = 50): Promise<Conversation[]> {
-  const data = await rpcClient.call<{ conversations: Conversation[] }>(
+/** conversation.list 的结果：会话列表 + 分叉来源标题解析（源会话 ID → 标题）。 */
+export interface ConversationListResult {
+  conversations: Conversation[]
+  fork_sources: Record<string, string>
+}
+
+export async function listConversations(limit = 50): Promise<ConversationListResult> {
+  const data = await rpcClient.call<ConversationListResult>(
     RpcMethods.conversationList,
     { limit },
   )
-  return data.conversations
+  return data
 }
 
 export async function getConversation(
   conversationId: string,
-): Promise<{ conversation: Conversation; messages: Message[] }> {
+): Promise<{
+  conversation: Conversation
+  messages: Message[]
+  /** 分叉来源标题解析（源会话 ID → 标题）；非分叉会话为空对象。 */
+  fork_sources?: Record<string, string>
+}> {
   return rpcClient.call(RpcMethods.conversationGet, {
     conversation_id: conversationId,
   })

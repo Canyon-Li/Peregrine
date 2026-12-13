@@ -81,7 +81,8 @@ export default function ChatPage({
     queryKey: ['conversations'],
     queryFn: () => listConversations(),
   })
-  const conversations = conversationsQuery.data ?? []
+  const conversations = conversationsQuery.data?.conversations ?? []
+  const forkSources = conversationsQuery.data?.fork_sources ?? {}
 
   useEffect(() => {
     if (selectedId === null && conversations.length > 0) {
@@ -532,6 +533,7 @@ export default function ChatPage({
           selectedId={selectedId}
           statusByConversation={conversationStatus}
           activityByConversation={conversationActivity}
+          forkSources={forkSources}
           onSelect={(id) => {
             selectConversation(id)
             setLastRunId(null)

@@ -151,6 +151,51 @@ async def test_replace_messages_and_delete_conversation(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_fork_provenance_persists_and_clears(tmp_path) -> None:
+    """分叉来源随会话持久化；源会话 / 源 Run 删除时可按来源清理。"""
+
+    store = SQLiteConversationStore(tmp_path / "peregrine.db")
+    await store.initialize()
+    source = await store.create(title="源会话")
+
+    fork = await store.create(
+        title="源会话（分叉）",
+        forked_from_conversation_id=source.id,
+        forked_from_run_id="run-abc",
+        fork_event_sequence=7,
+    )
+    assert fork.forked_from_conversation_id == source.id
+    assert fork.forked_from_run_id == "run-abc"
+    assert fork.fork_event_sequence == 7
+
+    # get / list / resolve 都带出分叉来源。
+    assert (await store.get(fork.id)).forked_from_run_id == "run-abc"
+    listed = {item.id: item for item in await store.list()}
+    assert listed[fork.id].forked_from_conversation_id == source.id
+    assert await store.titles([source.id, fork.id]) == {
+        source.id: "源会话",
+        fork.id: "源会话（分叉）",
+    }
+
+    # 源 Run 删除级联：只清 Run 级指针，会话级来源保留。
+    assert await store.clear_fork_provenance_by_source_run("run-abc") == 1
+    detached = await store.get(fork.id)
+    assert detached.forked_from_run_id is None
+    assert detached.fork_event_sequence is None
+    assert detached.forked_from_conversation_id == source.id
+
+    # 源会话删除级联：三个字段一并置空。
+    assert (
+        await store.clear_fork_provenance_by_source_conversation(source.id)
+        == 1
+    )
+    cleared = await store.get(fork.id)
+    assert cleared.forked_from_conversation_id is None
+    assert cleared.forked_from_run_id is None
+    assert cleared.fork_event_sequence is None
+
+
+@pytest.mark.asyncio
 async def test_missing_conversation_cannot_be_updated(tmp_path) -> None:
     store = SQLiteConversationStore(tmp_path / "peregrine.db")
     await store.initialize()

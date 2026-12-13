@@ -17,3 +17,8 @@ class Conversation(BaseModel):
     created_at: datetime
     updated_at: datetime
     message_count: int = Field(default=0, ge=0)
+    # 分叉来源（仅分叉副本非空）：源自会话、源 Run 与分叉点事件序列号。
+    # 源会话 / 源 Run 删除时由级联清理置回 NULL，保证不残留悬空指针。
+    forked_from_conversation_id: str | None = None
+    forked_from_run_id: str | None = None
+    fork_event_sequence: int | None = Field(default=None, ge=0)

@@ -468,7 +468,9 @@ class ConversationService:
           不改全局配置；
         - 工具照常走审批门控：新 Run / 新会话意味着不继承源会话的放行规则；
         - 预算与用量独立入账（Run 天然是独立预算与 Trace 账本单位）；
-        - 分叉 Run 记录父 Run + 分叉点（运行库与 Trace 库两侧可查）。
+        - 分叉 Run 记录父 Run + 分叉点（运行库与 Trace 库两侧可查）；
+        - 分叉会话自身也记录结构化来源（源自会话 / 源 Run / 分叉点），会话
+          列表与详情可据此展示并沿链回溯（嵌套分叉逐级可查）。
 
         ``mode`` 是重跑语义（泾渭分明的两个选项）：
 
@@ -637,7 +639,8 @@ class ConversationService:
             ):
                 summary_state = source_summary
 
-        # 3) 复制截断后的前缀为新会话（源会话原封不动）。
+        # 3) 复制截断后的前缀为新会话（源会话原封不动），并写入结构化分叉
+        # 来源：会话列表与详情据此展示“分叉自哪个会话 / 哪次 Run 的哪一步”。
         source_conversation = await self._conversation_store.get(
             source_conversation_id
         )
@@ -649,6 +652,9 @@ class ConversationService:
         fork_conversation = await self._conversation_store.create(
             title=title,
             messages=truncated,
+            forked_from_conversation_id=source_conversation_id,
+            forked_from_run_id=source_run.id,
+            fork_event_sequence=event_sequence,
         )
         # 沿用的摘要立即落库到新会话（内容只覆盖截断范围内的前缀，不含
         # 分叉点之后的信息）；Run 结束后由 result.summary_state 覆盖。

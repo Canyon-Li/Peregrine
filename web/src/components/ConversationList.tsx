@@ -38,6 +38,24 @@ function relativeTime(iso: string): string {
   return `${days}d`
 }
 
+/** 分叉副本的悬停说明：分叉自哪个会话 / 哪次 Run 的哪一步。 */
+function forkTooltip(
+  conversation: Conversation,
+  forkSources: Record<string, string>,
+): string {
+  const sourceTitle = conversation.forked_from_conversation_id
+    ? forkSources[conversation.forked_from_conversation_id]
+    : undefined
+  const parts = [`分叉自「${sourceTitle ?? '未知会话'}」`]
+  if (conversation.forked_from_run_id) {
+    parts.push(`Run ${conversation.forked_from_run_id.slice(0, 8)}`)
+  }
+  if (conversation.fork_event_sequence !== null) {
+    parts.push(`第 ${conversation.fork_event_sequence} 步`)
+  }
+  return parts.join(' · ')
+}
+
 export default function ConversationList({
   conversations,
   selectedId,
@@ -47,6 +65,7 @@ export default function ConversationList({
   onDelete,
   statusByConversation = {},
   activityByConversation = {},
+  forkSources = {},
 }: {
   conversations: Conversation[]
   selectedId: string | null
@@ -60,6 +79,8 @@ export default function ConversationList({
   statusByConversation?: Record<string, string>
   /** conversationId → 当前人类可读动作，如 “Typing in Notes”。 */
   activityByConversation?: Record<string, string>
+  /** 源会话 ID → 当前标题（分叉副本标记“分叉自哪个会话”用）。 */
+  forkSources?: Record<string, string>
 }): React.JSX.Element {
   const [pinned, setPinned] = useState<string[]>(loadPinned)
   const [menuFor, setMenuFor] = useState<string | null>(null)
@@ -184,6 +205,16 @@ export default function ConversationList({
                     {conversation.title || '未命名对话'}
                   </span>
                 )}
+                {conversation.forked_from_conversation_id ? (
+                  <span
+                    className="conversation-item__fork"
+                    title={forkTooltip(conversation, forkSources)}
+                  >
+                    分叉自{' '}
+                    {forkSources[conversation.forked_from_conversation_id] ??
+                      '源会话'}
+                  </span>
+                ) : null}
                 <span className="conversation-item__meta">
                   {meta ? (
                     <span

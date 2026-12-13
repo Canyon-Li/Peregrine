@@ -24,7 +24,10 @@ CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    forked_from_conversation_id TEXT,
+    forked_from_run_id TEXT,
+    fork_event_sequence INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -49,6 +52,22 @@ CREATE INDEX IF NOT EXISTS idx_conversations_updated_at
 ON conversations(updated_at DESC);
 """
 
+# 旧库迁移：为已存在的 conversations 表补齐分叉来源列（新库由 _SCHEMA 直接创建）。
+# 注意：分叉来源上的索引必须等列补齐后再建，否则旧库建索引会因缺列失败。
+_FORK_PROVENANCE_COLUMNS = (
+    ("forked_from_conversation_id", "TEXT"),
+    ("forked_from_run_id", "TEXT"),
+    ("fork_event_sequence", "INTEGER"),
+)
+
+_FORK_PROVENANCE_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_conversations_forked_from_conversation
+ON conversations(forked_from_conversation_id);
+
+CREATE INDEX IF NOT EXISTS idx_conversations_forked_from_run
+ON conversations(forked_from_run_id);
+"""
+
 
 class SQLiteConversationStore:
     """将会话与通用消息保存在单个 SQLite 文件中。"""
@@ -63,6 +82,9 @@ class SQLiteConversationStore:
         async with self._connect() as database:
             await database.executescript(_SCHEMA)
             await _ensure_column(database, "messages", "reasoning", "TEXT")
+            for column, definition in _FORK_PROVENANCE_COLUMNS:
+                await _ensure_column(database, "conversations", column, definition)
+            await database.executescript(_FORK_PROVENANCE_INDEXES)
             await database.commit()
 
     async def create(
@@ -70,8 +92,11 @@ class SQLiteConversationStore:
         *,
         title: str = "新会话",
         messages: Sequence[Message] = (),
+        forked_from_conversation_id: str | None = None,
+        forked_from_run_id: str | None = None,
+        fork_event_sequence: int | None = None,
     ) -> Conversation:
-        """创建会话，并可同时写入初始消息。"""
+        """创建会话，并可同时写入初始消息与分叉来源（分叉副本用）。"""
 
         normalized_title = _normalize_title(title)
         conversation_id = uuid4().hex
@@ -79,10 +104,21 @@ class SQLiteConversationStore:
         async with self._connect() as database:
             await database.execute(
                 """
-                INSERT INTO conversations (id, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO conversations (
+                    id, title, created_at, updated_at,
+                    forked_from_conversation_id, forked_from_run_id,
+                    fork_event_sequence
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (conversation_id, normalized_title, now, now),
+                (
+                    conversation_id,
+                    normalized_title,
+                    now,
+                    now,
+                    _optional_identifier(forked_from_conversation_id),
+                    _optional_identifier(forked_from_run_id),
+                    _non_negative_int(fork_event_sequence),
+                ),
             )
             await self._insert_messages(database, conversation_id, messages, now)
             await database.commit()
@@ -227,6 +263,78 @@ class SQLiteConversationStore:
             await database.commit()
         return cursor.rowcount > 0
 
+    async def clear_fork_provenance_by_source_conversation(
+        self,
+        source_conversation_id: str,
+    ) -> int:
+        """清除“分叉自指定源会话”的分叉来源（源会话被删除时级联调用）。
+
+        源会话不存在了，分叉来源整体失效：三个字段一并置回 NULL。
+        返回被清理的会话数。
+        """
+
+        async with self._connect() as database:
+            cursor = await database.execute(
+                """
+                UPDATE conversations
+                SET forked_from_conversation_id = NULL,
+                    forked_from_run_id = NULL,
+                    fork_event_sequence = NULL
+                WHERE forked_from_conversation_id = ?
+                """,
+                (_required_identifier(source_conversation_id),),
+            )
+            await database.commit()
+        return cursor.rowcount if cursor.rowcount is not None else 0
+
+    async def clear_fork_provenance_by_source_run(
+        self,
+        source_run_id: str,
+    ) -> int:
+        """清除“分叉自指定源 Run”的 Run 级指针（源 Run 被删除时级联调用）。
+
+        只清 Run 指针与分叉点：源自会话仍然存在，会话级来源保留
+        （“分叉自哪个会话”依旧成立，“哪次 Run 的哪一步”随源 Run 消失）。
+        返回被清理的会话数。
+        """
+
+        async with self._connect() as database:
+            cursor = await database.execute(
+                """
+                UPDATE conversations
+                SET forked_from_run_id = NULL,
+                    fork_event_sequence = NULL
+                WHERE forked_from_run_id = ?
+                """,
+                (_required_identifier(source_run_id),),
+            )
+            await database.commit()
+        return cursor.rowcount if cursor.rowcount is not None else 0
+
+    async def titles(self, conversation_ids: Sequence[str]) -> dict[str, str]:
+        """返回给定会话 ID 的当前标题（分叉来源展示用）。"""
+
+        unique = list(
+            dict.fromkeys(
+                stripped
+                for stripped in (
+                    identifier.strip() if identifier else ""
+                    for identifier in conversation_ids
+                )
+                if stripped
+            )
+        )
+        if not unique:
+            return {}
+        placeholders = ", ".join("?" for _ in unique)
+        async with self._connect() as database:
+            cursor = await database.execute(
+                f"SELECT id, title FROM conversations WHERE id IN ({placeholders})",
+                unique,
+            )
+            rows = await cursor.fetchall()
+        return {row["id"]: row["title"] for row in rows}
+
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
         database = await aiosqlite.connect(self.database_path)
@@ -290,6 +398,9 @@ SELECT
     c.title,
     c.created_at,
     c.updated_at,
+    c.forked_from_conversation_id,
+    c.forked_from_run_id,
+    c.fork_event_sequence,
     COUNT(m.id) AS message_count
 FROM conversations AS c
 LEFT JOIN messages AS m ON m.conversation_id = c.id
@@ -303,6 +414,21 @@ def _conversation_from_row(row: aiosqlite.Row) -> Conversation:
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
         message_count=row["message_count"],
+        forked_from_conversation_id=(
+            row["forked_from_conversation_id"]
+            if "forked_from_conversation_id" in row.keys()
+            else None
+        ),
+        forked_from_run_id=(
+            row["forked_from_run_id"]
+            if "forked_from_run_id" in row.keys()
+            else None
+        ),
+        fork_event_sequence=(
+            row["fork_event_sequence"]
+            if "fork_event_sequence" in row.keys()
+            else None
+        ),
     )
 
 
@@ -337,6 +463,27 @@ def _message_from_row(row: aiosqlite.Row) -> Message:
 def _normalize_title(title: str) -> str:
     normalized = " ".join(title.split()).strip()
     return normalized[:80] or "新会话"
+
+
+def _required_identifier(value: str) -> str:
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("identifier cannot be empty")
+    return normalized
+
+
+def _optional_identifier(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return _required_identifier(value)
+
+
+def _non_negative_int(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError("value must be a non-negative integer")
+    return value
 
 
 def _now_iso() -> str:

@@ -2,14 +2,21 @@
 
 conversation.send 必须继续走 ``ConversationService.dispatch``（统一
 load → Run → 写回），RPC 层禁止自己复制执行链。
+conversation.delete 负责级联清理：请求存档、相关分叉记录随删除清空。
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from app.application import title_from_content
-from app.conversation import ConversationSource, TriggerContext
+from app.conversation import (
+    Conversation,
+    ConversationSource,
+    SQLiteConversationStore,
+    TriggerContext,
+)
 from app.models.types import AgentMode
 
 from ..dispatcher import RpcContext, RpcDispatcher
@@ -21,8 +28,14 @@ async def conversation_list(
     ctx: RpcContext,
 ) -> dict[str, Any]:
     limit = _positive_int(params, "limit", default=50)
-    conversations = await ctx.application.conversation_store.list(limit=limit)
-    return {"conversations": conversations, "count": len(conversations)}
+    store = ctx.application.conversation_store
+    conversations = await store.list(limit=limit)
+    fork_sources = await _fork_sources(store, conversations)
+    return {
+        "conversations": conversations,
+        "count": len(conversations),
+        "fork_sources": fork_sources,
+    }
 
 
 async def conversation_get(
@@ -35,7 +48,34 @@ async def conversation_get(
     if conversation is None:
         raise JsonRpcError(RESOURCE_NOT_FOUND, "conversation not found")
     messages = await application.conversation_store.load_messages(conversation_id)
-    return {"conversation": conversation, "messages": messages}
+    fork_sources = await _fork_sources(
+        application.conversation_store, [conversation]
+    )
+    return {
+        "conversation": conversation,
+        "messages": messages,
+        "fork_sources": fork_sources,
+    }
+
+
+async def _fork_sources(
+    store: SQLiteConversationStore,
+    conversations: Sequence[Conversation],
+) -> dict[str, str]:
+    """解析分叉副本的源会话标题：{源会话 ID: 当前标题}。
+
+    源会话删除时分叉来源会被级联清理置空，因此这里的来源 ID 仍指向
+    存活会话；标题实时解析，不落快照。
+    """
+
+    source_ids = [
+        conversation.forked_from_conversation_id
+        for conversation in conversations
+        if conversation.forked_from_conversation_id is not None
+    ]
+    if not source_ids:
+        return {}
+    return await store.titles(source_ids)
 
 
 async def conversation_create(
@@ -119,10 +159,43 @@ async def conversation_delete(
     params: dict[str, Any],
     ctx: RpcContext,
 ) -> dict[str, Any]:
+    """删除会话，并级联清理其请求存档与相关分叉记录（不留孤儿）。
+
+    级联范围（见 .scratch/trace-time-machine/spec.md“级联清理”）：
+    - 本会话全部 Run 的请求存档（``model_request_archives``）；
+    - 分叉自本会话的副本：会话级分叉来源置空；
+    - 父 Run 属于本会话的分叉 Run：运行库与 Trace 库两侧的分叉血缘置空。
+
+    分叉副本会话本身不删除——它是独立完整的副本；只清理指向被删会话的
+    来源指针。消息与摘要经外键级联 / 独立清理；Run 与 Trace 历史保持既有
+    行为（随删除的会话保留为审计记录，非本工单范围）。
+    """
+
     conversation_id = _require_str(params, "conversation_id")
-    deleted = await ctx.application.conversation_store.delete(conversation_id)
-    if not deleted:
+    application = ctx.application
+    conversation = await application.conversation_store.get(conversation_id)
+    if conversation is None:
         raise JsonRpcError(RESOURCE_NOT_FOUND, "conversation not found")
+
+    # 1) 请求存档：本会话全部 Run 的存档随会话删除。
+    await application.request_archive_store.delete_conversation(conversation.id)
+    # 2) 分叉血缘：父 Run 在本会话下的分叉 Run，两侧注册表同步清空指针。
+    parent_run_ids = await application.run_store.list_ids_for_conversation(
+        conversation.id
+    )
+    if parent_run_ids:
+        await application.run_store.clear_fork_lineage_for_parents(
+            parent_run_ids
+        )
+        await application.trace_store.clear_fork_lineage_for_parents(
+            parent_run_ids
+        )
+    # 3) 会话级分叉来源：分叉自本会话的副本置空来源字段。
+    await application.conversation_store.clear_fork_provenance_by_source_conversation(
+        conversation.id
+    )
+    # 4) 会话本体（消息经外键级联删除）。
+    await application.conversation_store.delete(conversation.id)
     return {"deleted": True}
 
 

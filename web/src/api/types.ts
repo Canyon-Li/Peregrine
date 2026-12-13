@@ -6,6 +6,10 @@ export interface Conversation {
   created_at: string
   updated_at: string
   message_count: number
+  /** 分叉来源（仅分叉副本非空）：源自会话 / 源 Run / 分叉点事件序列号。 */
+  forked_from_conversation_id: string | null
+  forked_from_run_id: string | null
+  fork_event_sequence: number | null
 }
 
 export type MessageRole = 'system' | 'user' | 'assistant' | 'tool'

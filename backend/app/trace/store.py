@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -222,6 +222,42 @@ class SQLiteTraceStore:
             )
             await database.commit()
         return cursor.rowcount > 0
+
+    async def clear_fork_lineage_for_parents(
+        self,
+        parent_run_ids: Sequence[str],
+    ) -> int:
+        """清除以指定 Run 为父的分叉血缘（Trace 侧冗余镜像同步清理）。
+
+        与运行库 ``runs`` 表的清理互为镜像：运行库是事实源，Trace 侧冗余
+        记录，两侧一起清才能保证“分叉信息两侧一致可查”（spec 决定）。
+        返回被清理的行数。
+        """
+
+        unique = list(
+            dict.fromkeys(
+                stripped
+                for stripped in (
+                    run_id.strip() if isinstance(run_id, str) else ""
+                    for run_id in parent_run_ids
+                )
+                if stripped
+            )
+        )
+        if not unique:
+            return 0
+        placeholders = ", ".join("?" for _ in unique)
+        async with self._connect() as database:
+            cursor = await database.execute(
+                f"""
+                UPDATE agent_runs
+                SET forked_from_run_id = NULL, fork_event_sequence = NULL
+                WHERE forked_from_run_id IN ({placeholders})
+                """,
+                unique,
+            )
+            await database.commit()
+        return cursor.rowcount if cursor.rowcount is not None else 0
 
     async def set_fork_lineage(
         self,

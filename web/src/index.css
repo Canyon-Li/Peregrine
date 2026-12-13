@@ -405,6 +405,16 @@ summary:focus-visible {
   font-size: var(--fs-micro);
 }
 
+/* 分叉副本标记：区分原对话与其分叉副本（“分叉自哪个会话”）。 */
+.conversation-item__fork {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-micro);
+  color: var(--accent);
+}
+
 .conversation-main {
   flex: 1;
   min-width: 0;
