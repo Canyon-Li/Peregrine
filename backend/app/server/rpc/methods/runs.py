@@ -3,13 +3,16 @@
 run.recover 保持现有语义：旧 Run 保持 INTERRUPTED，创建新 Run，
 ``new_run.recovered_from_run_id = old_run.id``。不修改 Checkpoint recovery 协议。
 run.fork 从任意终态 Run 的任意事件点重开一条岔路（新会话 + 新 Run），
-完整执行链由 ConversationService.fork 收口，与 dispatch / recover 同路径。
+完整执行链由 ConversationService.fork 收口，与 dispatch / recover 同路径；
+``mode`` 参数区分「重来」（restart，默认，工具重新执行）与「重放」
+（replay，工具结果沿用历史、模型输入取自请求存档，零副作用）。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from app.conversation.fork import ForkMode
 from app.models.errors import UnsupportedProviderError
 from app.run import TERMINAL_STATUSES, RunStatus
 
@@ -114,7 +117,16 @@ async def run_recover(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]
 
 
 async def run_fork(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
-    """从任意终态 Run 的任意事件点创建新 Run（工具重新执行，审批照常走）。"""
+    """从任意终态 Run 的任意事件点创建新 Run。
+
+    ``mode`` 选择重跑语义（默认 restart 保持既有行为）：
+
+    - "restart"（重来）：分叉点之后的工具重新执行，审批照常走；
+    - "replay"（重放）：工具结果沿用源历史、一个都不执行，模型每步收到
+      的输入与源 Run 请求存档逐字一致（换模型可做零副作用的受控对比）。
+      replay 不支持 instruction 改写；存档轨迹走完而模型仍发起工具调用时，
+      重放 Run 正常完结并在最终消息说明。
+    """
 
     run_id = _require_str(params, "run_id")
     application = ctx.application
@@ -138,6 +150,16 @@ async def run_fork(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
             "event_sequence must be a non-negative integer",
         )
 
+    mode_value = params.get("mode", ForkMode.RESTART.value)
+    try:
+        mode = ForkMode(mode_value)
+    except ValueError as exc:
+        raise JsonRpcError(
+            RpcErrorCode.INVALID_PARAMS,
+            f"invalid mode: {mode_value!r} "
+            f"(expected one of: {[item.value for item in ForkMode]})",
+        ) from exc
+
     instruction = params.get("instruction")
     if instruction is not None and (
         not isinstance(instruction, str) or not instruction.strip()
@@ -145,6 +167,12 @@ async def run_fork(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
         raise JsonRpcError(
             RpcErrorCode.INVALID_PARAMS,
             "instruction must be a non-empty string",
+        )
+    if mode is ForkMode.REPLAY and instruction is not None:
+        raise JsonRpcError(
+            RpcErrorCode.INVALID_PARAMS,
+            "instruction cannot be combined with mode='replay': replay "
+            "model inputs come from request archives verbatim",
         )
 
     provider = params.get("provider")
@@ -177,12 +205,14 @@ async def run_fork(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
             instruction=instruction,
             provider=provider,
             model=model,
+            mode=mode,
         )
     except (KeyError, ValueError) as exc:
         raise JsonRpcError(INVALID_STATE, str(exc)) from exc
     return {
         "forked_from_run_id": run.id,
         "fork_event_sequence": event_sequence,
+        "mode": mode.value,
         "run": dispatch.run,
         "conversation_id": dispatch.conversation_id,
         "result": dispatch.result,

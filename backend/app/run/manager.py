@@ -14,11 +14,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
-from app.agent.events import AgentEventHandler
+from app.agent.events import AgentEvent, AgentEventHandler
 from app.agent.result import AgentResult
 from app.agent.runtime import AgentRuntime
 from app.checkpoint import CheckpointStatus, SQLiteCheckpointStore
@@ -37,6 +37,28 @@ logger = logging.getLogger("peregrine.run.manager")
 RunFinalizer = Callable[[str], Awaitable[object] | object]
 # (provider, model) 覆盖 → Runtime；None 表示沿用应用默认（由工厂解析）。
 RuntimeFactory = Callable[[str | None, str | None], AgentRuntime]
+
+
+class RunExecutor(Protocol):
+    """RunManager 可驱动的执行器最小接口。
+
+    ``AgentRuntime``（正常执行）与重放执行器（``ReplayAgentRuntime``，分叉
+    重放：输入取自请求存档、工具不执行）共用这一接缝；Run 生命周期、Trace
+    注入与结果收口对两者一视同仁。
+    """
+
+    def run_stream(
+        self,
+        user_message: str,
+        *,
+        history: tuple[Any, ...] = (),
+        conversation_id: str | None = None,
+        event_handler: AgentEventHandler | None = None,
+        summary_state: ConversationSummaryState | None = None,
+        run_id: str | None = None,
+        recovery_run_id: str | None = None,
+        mode: AgentMode = AgentMode.NORMAL,
+    ) -> AsyncIterator[AgentEvent]: ...
 
 
 class RunManager:
@@ -161,6 +183,7 @@ class RunManager:
         scheduled_for: datetime | None = None,
         triggered_at: datetime | None = None,
         mode: AgentMode = AgentMode.NORMAL,
+        runtime: RunExecutor | None = None,
     ) -> tuple[str, asyncio.Task[None]]:
         """创建一个新 Run 并开始异步执行，返回 (run_id, task)。
 
@@ -178,9 +201,16 @@ class RunManager:
 
         ``provider / model`` 是按本次执行解析的模型覆盖（分叉换模型用）：
         只影响这个 Run 使用的 Runtime，不改全局配置。
+
+        ``runtime`` 是执行器覆盖（分叉重放用）：显式传入时直接使用该执行器
+        （忽略 provider / model 的 Runtime 解析路径）；None 时按默认 Runtime
+        / 模型覆盖工厂解析，行为不变。
         """
 
-        runtime = self._runtime_for(provider, model)
+        executor = runtime if runtime is not None else self._runtime_for(
+            provider,
+            model,
+        )
         run = await self._run_store.create(
             conversation_id=conversation_id,
             user_message=user_message,
@@ -205,7 +235,7 @@ class RunManager:
                 event_handler=event_handler,
                 recovery_run_id=recovery_run_id,
                 mode=mode,
-                runtime=runtime,
+                runtime=executor,
             )
         )
         self._active_tasks[run.id] = task
@@ -433,7 +463,7 @@ class RunManager:
         event_handler: AgentEventHandler | None,
         recovery_run_id: str | None,
         mode: AgentMode,
-        runtime: AgentRuntime | None = None,
+        runtime: RunExecutor | None = None,
     ) -> None:
         try:
             result: AgentResult | None = None

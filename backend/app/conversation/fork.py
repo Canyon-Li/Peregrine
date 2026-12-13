@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 from app.agent.events import AgentEvent, AgentEventType
@@ -35,6 +36,24 @@ from app.models.types import Message, MessageRole
 
 # 分叉点之后继续执行时，新 Run 缺省的用户输入（可被 instruction 覆盖）。
 DEFAULT_FORK_INSTRUCTION = "从分叉点继续：基于以上历史继续完成原任务。"
+
+# 重放分叉缺省的用户输入（仅用于 Run 记录与结果展示；重放的模型输入来自
+# 请求存档，模型看不到这条文本）。
+DEFAULT_REPLAY_INSTRUCTION = (
+    "重放：从分叉点起沿用源轨迹重新作答（工具结果沿用历史，不重新执行）。"
+)
+
+
+class ForkMode(StrEnum):
+    """分叉的重跑语义：泾渭分明的两个选项（spec Implementation Decisions）。
+
+    - RESTART（重来，默认）：从分叉点起工具重新执行，有副作用；
+    - REPLAY（重放）：工具结果沿用历史、只让模型重新作答，零副作用的
+      受控对比，模型输入取自请求存档（逐字一致）。
+    """
+
+    RESTART = "restart"
+    REPLAY = "replay"
 
 
 @dataclass(frozen=True)
@@ -56,13 +75,15 @@ def plan_fork(
     fork_event_sequence: int,
     user_message: str,
     instruction: str | None = None,
+    default_instruction: str | None = None,
 ) -> ForkPlan:
     """推导分叉点对应的消息边界与新 Run 输入。
 
     ``events`` 必须是源 Run 的完整事件集；``messages`` 是源会话的完整持久
     化历史；``user_message`` 是源 Run 的输入（锚点）；``instruction`` 是
-    可选的改写指令。无法定位边界时抛出 ``ValueError``，由调用方转为 RPC
-    错误。
+    可选的改写指令。``default_instruction`` 覆盖“分叉点之后继续执行”的
+    缺省输入文本（重放分叉用它标注语义；不影响改写指令与源输入重发）。
+    无法定位边界时抛出 ``ValueError``，由调用方转为 RPC 错误。
     """
 
     if not messages:
@@ -104,13 +125,41 @@ def plan_fork(
     elif boundary <= run_user_index:
         user_input = user_message
     else:
-        user_input = DEFAULT_FORK_INSTRUCTION
+        user_input = default_instruction or DEFAULT_FORK_INSTRUCTION
 
     return ForkPlan(
         boundary=boundary,
         run_user_index=run_user_index,
         user_input=user_input,
     )
+
+
+def replay_start_step(
+    *,
+    messages: Sequence[Message],
+    events: Sequence[AgentEvent],
+    boundary: int,
+) -> int:
+    """推导重放应从请求存档的第几步开始（1 基，存档 sequence 坐标）。
+
+    与「重来」的协议安全边界保持一致：前缀（``messages[:boundary]``）内
+    每个已归因消息所属的步，其整轮产物（assistant 消息 + 工具结果）都完整
+    落在前缀里（协议安全边界保证 tool_calls / 结果成对），这些步不需要重新
+    作答；重放从第一个不在前缀内的存档步开始。分叉点早于一切产物时返回
+    1（整条轨迹重放）。
+
+    存档 sequence 与事件 ``step`` 同源（都是 Runtime 主循环的步号），因此
+    可直接互相映射。
+    """
+
+    attributed = _attribute_messages(events, messages)
+    events_by_sequence = {event.sequence: event for event in events}
+    completed_steps: set[int] = set()
+    for index, sequence in attributed.items():
+        event = events_by_sequence.get(sequence)
+        if index < boundary and event is not None and event.step is not None:
+            completed_steps.add(event.step)
+    return max(completed_steps, default=0) + 1
 
 
 def _attribute_messages(
@@ -249,6 +298,9 @@ def _arguments_key(arguments: dict[str, Any] | str) -> str:
 
 __all__ = [
     "DEFAULT_FORK_INSTRUCTION",
+    "DEFAULT_REPLAY_INSTRUCTION",
+    "ForkMode",
     "ForkPlan",
     "plan_fork",
+    "replay_start_step",
 ]

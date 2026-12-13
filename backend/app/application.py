@@ -54,6 +54,7 @@ from app.conversation import (
     DEFAULT_DATABASE_PATH,
     SQLiteConversationStore,
 )
+from app.conversation.replay import ReplayAgentRuntime, ReplaySource
 from app.conversation.service import ConversationService
 from app.mcp import (
     DEFAULT_MCP_CONFIG_PATH,
@@ -524,6 +525,25 @@ class Application:
 
         runtime = build_runtime()
 
+        def build_replay_runtime(
+            provider: str | None,
+            model: str | None,
+            source: ReplaySource,
+        ) -> ReplayAgentRuntime:
+            """构建分叉重放执行器（mode="replay"）：输入取自请求存档。
+
+            None 的 provider / model 解析为应用默认（与 build_runtime 同
+            规则）；重放执行器只依赖模型 registry 与源 Run 的存档材料，
+            不触碰工具 / 审批 / Checkpoint。
+            """
+
+            return ReplayAgentRuntime(
+                self.registry,
+                source,
+                provider=provider or self.provider,
+                model=model or self.model,
+            )
+
         run_store = SQLiteRunStore(database)
         run_manager = RunManager(
             run_store,
@@ -553,6 +573,8 @@ class Application:
             trace_store,
             summary_store=summary_store,
             shared_event_handler=self.shared_event_handler,
+            request_archive_store=request_archive_store,
+            replay_runtime_factory=build_replay_runtime,
         )
 
         automation_store = SQLiteAutomationStore(database)

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -30,11 +31,18 @@ from app.agent.events import (
 )
 from app.agent.result import AgentResult, AgentStopReason
 from app.models.types import AgentMode, Message, MessageRole
+from app.request_archive import SQLiteRequestArchiveStore
 from app.run.models import TERMINAL_STATUSES, RunStatus
 from app.trace import SQLiteTraceEventHandler, SQLiteTraceStore
 
-from .fork import plan_fork
+from .fork import (
+    DEFAULT_REPLAY_INSTRUCTION,
+    ForkMode,
+    plan_fork,
+    replay_start_step,
+)
 from .inputs import ConversationSource, TriggerContext
+from .replay import ReplayAgentRuntime, ReplaySource
 from .store import SQLiteConversationStore
 
 if TYPE_CHECKING:  # 避免 app.context ↔ app.conversation 循环导入
@@ -83,6 +91,11 @@ class ConversationService:
         *,
         summary_store: SQLiteConversationSummaryStore | None = None,
         shared_event_handler: AgentEventHandler | None = None,
+        request_archive_store: SQLiteRequestArchiveStore | None = None,
+        replay_runtime_factory: Callable[
+            [str | None, str | None, ReplaySource],
+            ReplayAgentRuntime,
+        ] | None = None,
     ) -> None:
         self._conversation_store = conversation_store
         self._run_manager = run_manager
@@ -91,6 +104,11 @@ class ConversationService:
         # 全局共享观察者（如 Web WebSocket 广播）：始终与 Trace 一起组合，
         # 手动 / Automation 触发的 Run 最终都进入同一条 broadcast path。
         self._shared_event_handler = shared_event_handler
+        # 重放分叉（mode="replay"）的依赖：请求存档（源轨迹材料）与重放
+        # 执行器工厂（按 provider / model 覆盖构建）。未注入时重放分叉
+        # 报错，restart 分叉与常规执行不受影响。
+        self._request_archive_store = request_archive_store
+        self._replay_runtime_factory = replay_runtime_factory
         self._locks: dict[str, asyncio.Lock] = {}
 
     def _lock_for(self, conversation_id: str | None) -> Any:
@@ -428,6 +446,7 @@ class ConversationService:
         instruction: str | None = None,
         provider: str | None = None,
         model: str | None = None,
+        mode: ForkMode = ForkMode.RESTART,
         trigger: TriggerContext | None = None,
         event_handler: AgentEventHandler | None = None,
         on_run_started: Any | None = None,
@@ -450,8 +469,30 @@ class ConversationService:
         - 工具照常走审批门控：新 Run / 新会话意味着不继承源会话的放行规则；
         - 预算与用量独立入账（Run 天然是独立预算与 Trace 账本单位）；
         - 分叉 Run 记录父 Run + 分叉点（运行库与 Trace 库两侧可查）。
+
+        ``mode`` 是重跑语义（泾渭分明的两个选项）：
+
+        - RESTART（默认，「重来」）：从分叉点起工具重新执行，照常走审批；
+        - REPLAY（「重放」）：工具结果沿用源历史、一个都不执行，模型每步
+          收到的输入取自源 Run 的请求存档（逐字一致，换模型可做零副作用的
+          受控对比）。重放不支持 ``instruction`` 改写（会破坏逐字一致）；
+          存档轨迹走完而模型仍发起工具调用时，重放 Run 正常完结并在最终
+          消息说明“重放走完存档轨迹”（诚实终止，不降级为会重新执行工具的
+          正常模式）。详见 ``app.conversation.replay`` 模块 docstring。
         """
 
+        try:
+            mode = ForkMode(mode)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid fork mode: {mode!r} "
+                f"(expected one of: {[item.value for item in ForkMode]})"
+            ) from exc
+        if mode is ForkMode.REPLAY and instruction is not None:
+            raise ValueError(
+                "replay fork cannot rewrite instructions: replay model "
+                "inputs come from request archives verbatim"
+            )
         source_run = await self._run_manager.get_run(run_id)
         if source_run is None:
             raise KeyError(f"Run 不存在：{run_id}")
@@ -476,10 +517,66 @@ class ConversationService:
                 instruction=instruction,
                 provider=provider,
                 model=model,
+                mode=mode,
                 trigger=trigger,
                 event_handler=event_handler,
                 on_run_started=on_run_started,
             )
+
+    async def _plan_replay(
+        self,
+        *,
+        source_run: Run,
+        source_messages: tuple[Any, ...],
+        events: tuple[AgentEvent, ...],
+        boundary: int,
+        provider: str | None,
+        model: str | None,
+    ) -> ReplayAgentRuntime:
+        """加载源 Run 请求存档并构建重放执行器（重放分叉专用）。
+
+        - 分叉点 → 存档步号的映射现场推导一次：前缀（协议安全边界）内已
+          完整落地的步不重放，从第一个不在前缀内的存档步开始；
+        - 分叉点之后没有可重放存档步（重放已走完源轨迹）时抛 ``ValueError``，
+          由调用方转为 RPC 错误。
+        """
+
+        if self._request_archive_store is None:
+            raise ValueError(
+                "replay fork requires the request archive store"
+            )
+        if self._replay_runtime_factory is None:
+            raise ValueError(
+                "replay fork requires a replay runtime factory"
+            )
+        archives = await self._request_archive_store.list_for_run(
+            source_run.id
+        )
+        if not archives:
+            raise ValueError(
+                f"run {source_run.id} has no archived model requests to "
+                "replay; replay requires the source run to have request "
+                "archives"
+            )
+        start_step = replay_start_step(
+            messages=source_messages,
+            events=events,
+            boundary=boundary,
+        )
+        if start_step > archives[-1].sequence:
+            raise ValueError(
+                "nothing to replay after the fork point: the archived "
+                f"trajectory of run {source_run.id} ends at step "
+                f"{archives[-1].sequence} (replay already walked it)"
+            )
+        return self._replay_runtime_factory(
+            provider,
+            model,
+            ReplaySource(
+                archives=archives[start_step - 1 :],
+                events=events,
+            ),
+        )
 
     async def _fork_locked(
         self,
@@ -490,6 +587,7 @@ class ConversationService:
         instruction: str | None,
         provider: str | None,
         model: str | None,
+        mode: ForkMode,
         trigger: TriggerContext,
         event_handler: AgentEventHandler | None,
         on_run_started: Any | None,
@@ -499,14 +597,33 @@ class ConversationService:
             await self._conversation_store.load_messages(source_conversation_id)
         )
         events = await self._trace_store.load_events(source_run.id)
+        replay = mode is ForkMode.REPLAY
         plan = plan_fork(
             events=events,
             messages=source_messages,
             fork_event_sequence=event_sequence,
             user_message=source_run.user_message,
-            instruction=instruction,
+            # 重放不改写指令：模型输入必须与存档逐字一致；Run 记录上的
+            # 用户输入用重放标注文本（模型看不到它）。
+            instruction=None if replay else instruction,
+            default_instruction=(
+                DEFAULT_REPLAY_INSTRUCTION if replay else None
+            ),
         )
         truncated = source_messages[: plan.boundary]
+
+        # 1.5) 重放分叉：先做全部校验并构建重放执行器（校验失败直接报错，
+        # 不留下半成品的新会话）。
+        replay_runtime: ReplayAgentRuntime | None = None
+        if replay:
+            replay_runtime = await self._plan_replay(
+                source_run=source_run,
+                source_messages=source_messages,
+                events=events,
+                boundary=plan.boundary,
+                provider=provider,
+                model=model,
+            )
 
         # 2) 新会话摘要：源摘要覆盖的前缀仍在截断范围内则沿用，否则丢弃。
         summary_state = None
@@ -556,7 +673,9 @@ class ConversationService:
 
         async with self._lock_for(fork_conversation.id):
             # 5) 启动分叉 Run（记录父 Run + 分叉点；provider/model 覆盖只影响
-            # 本次执行），并同步 Trace 侧冗余血缘。
+            # 本次执行），并同步 Trace 侧冗余血缘。重放分叉传入重放执行器
+            # （输入取自存档、工具不执行）；restart 分叉 runtime=None，由
+            # RunManager 按默认 Runtime / 模型覆盖工厂解析，行为不变。
             fork_run_id, _ = await self._run_manager.start(
                 plan.user_input,
                 conversation_id=fork_conversation.id,
@@ -571,6 +690,7 @@ class ConversationService:
                 source=trigger.source.value,
                 # 分叉沿用源 Run 的执行模式。
                 mode=source_run.mode,
+                runtime=replay_runtime,
             )
             try:
                 await self._trace_store.set_fork_lineage(
