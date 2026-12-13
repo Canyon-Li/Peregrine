@@ -27,3 +27,6 @@ backend/tests/eval_legacy/reports/*.md
 # Web (Vite)
 web/node_modules/
 web/dist/
+
+# archify
+.archify/
