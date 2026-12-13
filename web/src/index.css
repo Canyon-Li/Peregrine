@@ -4223,7 +4223,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; bac
 .trace-event > summary::-webkit-details-marker { display: none; }
 .trace-event time { color: var(--text-tertiary); font: 9px var(--font-mono); }
 .trace-event summary > span { color: var(--text); font: 9.5px var(--font-mono); }
-.trace-event summary > small { overflow: hidden; color: var(--text-tertiary); font-size: var(--fs-micro); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.trace-event summary small { overflow: hidden; color: var(--text-tertiary); font-size: var(--fs-micro); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .trace-event--failed summary > span { color: var(--danger); }
 .trace-event pre {
   max-height: 260px;
@@ -4865,4 +4865,188 @@ kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; bac
   .chat-empty h1 {
     font-size: var(--fs-display);
   }
+}
+
+/* ============ Run 详情：从这里重跑（分叉） ============ */
+
+/* 时间线每条目旁的入口按钮（执行过程 + 追踪共用）。 */
+.fork-entry {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--transition-fast), border-color var(--transition-fast),
+    background var(--transition-fast);
+}
+
+.fork-entry:hover,
+.fork-entry:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* 执行过程条目：时间与入口按钮并排（右侧自动列）。 */
+.activity-item__aside {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 追踪行：元信息与入口按钮右对齐。 */
+.trace-event__meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 分叉弹窗。 */
+.dialog--fork {
+  width: min(100%, 470px);
+}
+
+.fork-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.fork-form__field {
+  display: grid;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+}
+
+.fork-form__field .input,
+.fork-form__field .textarea {
+  width: 100%;
+  font-size: var(--fs-small);
+}
+
+.fork-form__advanced summary {
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.fork-form__advanced[open] summary {
+  margin-bottom: 10px;
+}
+
+.fork-form__advanced .fork-form__field + .fork-form__field {
+  margin-top: 10px;
+}
+
+.fork-form__hint {
+  margin: 8px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+}
+
+.fork-form__source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 副作用警示：明示「分叉点之后的工具将重新执行」。 */
+.fork-warning {
+  padding: 10px 12px;
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: #faf1ef;
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+.fork-warning strong {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.fork-warning p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.fork-form__error strong {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.fork-form__error p {
+  margin: 0;
+}
+
+/* 重跑方式分段控件：重来 / 重放，语义泾渭分明。 */
+.fork-mode-picker {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.fork-mode-picker button {
+  display: grid;
+  gap: 3px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.fork-mode-picker button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.fork-mode-picker button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.fork-mode-picker button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.fork-mode-picker strong {
+  font-size: var(--fs-small);
+}
+
+.fork-mode-picker small {
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+
+/* 重放模式的中性说明（对比 restart 的红色副作用警示）。 */
+.fork-note {
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-small);
+}
+
+.fork-note strong {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.fork-note p {
+  margin: 0;
+  color: var(--text-secondary);
 }

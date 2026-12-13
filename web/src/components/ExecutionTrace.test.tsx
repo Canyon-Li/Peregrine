@@ -60,4 +60,22 @@ describe('ExecutionTrace', () => {
     expect(html).toContain('125ms')
     expect(html).toContain('&quot;approval_decision&quot;: &quot;approved&quot;')
   })
+
+  it('提供 onForkEvent 时每个事件旁出现「从此重跑」入口（带序列号，不展开详情）', () => {
+    const events = [
+      event({ event_id: 'model-1', type: 'model_started' }),
+      event({ event_id: 'model-2', sequence: 2, type: 'model_completed' }),
+    ]
+    const html = renderToStaticMarkup(
+      <ExecutionTrace events={events} onForkEvent={() => {}} />,
+    )
+    expect((html.match(/fork-entry/g) ?? []).length).toBe(2)
+    expect(html).toContain('从第 1 个事件从这里重跑')
+    expect(html).toContain('从第 2 个事件从这里重跑')
+  })
+
+  it('不提供 onForkEvent 时不渲染分叉入口', () => {
+    const html = renderToStaticMarkup(<ExecutionTrace events={[event({})]} />)
+    expect(html).not.toContain('fork-entry')
+  })
 })

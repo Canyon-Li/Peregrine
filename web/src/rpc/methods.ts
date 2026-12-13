@@ -17,6 +17,7 @@ export const RpcMethods = {
   runCancel: 'run.cancel',
   runInterrupt: 'run.interrupt',
   runRecover: 'run.recover',
+  runFork: 'run.fork',
   traceGet: 'trace.get',
   automationList: 'automation.list',
   automationGet: 'automation.get',

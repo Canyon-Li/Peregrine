@@ -2,13 +2,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { listArtifacts } from '../api/artifacts'
-import { cancelRun, getRun, getRunTrace, recoverRun } from '../api/runs'
+import { getModelSettings } from '../api/modelSettings'
+import { cancelRun, forkRun, getRun, getRunTrace, recoverRun } from '../api/runs'
+import type { ForkErrorDetail, ForkFormState } from '../agent/forkFlow'
+import { buildForkParams, runCanBeForked, runForkFlow } from '../agent/forkFlow'
 import { runModeLabel, runStatusLabel, stopReasonLabel } from '../agent/labels'
 import { buildTurnView, formatDuration, formatTokens, humanizeRunError } from '../agent/turnPresentation'
 import ArtifactList from '../components/ArtifactList'
 import ContextInspector from '../components/ContextInspector'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import ExecutionTrace from '../components/ExecutionTrace'
+import ForkRunDialog from '../components/ForkRunDialog'
 import { Icon } from '../components/Icon'
 import { ErrorState, LoadingState } from '../components/PageStates'
 import { PageShell } from '../components/PageShell'
@@ -16,6 +20,12 @@ import { ActivityItems } from '../components/RunActivity'
 import RunBadge from '../components/RunBadge'
 import UsageInspector from '../components/UsageInspector'
 import { toast } from '../stores/toasts'
+
+/** 分叉目标：时间线上被选中的一步（事件序列号 + 人读描述）。 */
+interface ForkTarget {
+  sequence: number
+  label: string
+}
 
 export default function RunDetailPage({
   runId,
@@ -28,15 +38,28 @@ export default function RunDetailPage({
 }): React.JSX.Element {
   const queryClient = useQueryClient()
   const [confirmCancel, setConfirmCancel] = useState(false)
+  const [forkTarget, setForkTarget] = useState<ForkTarget | null>(null)
+  const [forkBusy, setForkBusy] = useState(false)
+  const [forkError, setForkError] = useState<ForkErrorDetail | null>(null)
   const runQuery = useQuery({ queryKey: ['run', runId], queryFn: () => getRun(runId), refetchInterval: 3000 })
   const traceQuery = useQuery({ queryKey: ['run-trace', runId], queryFn: () => getRunTrace(runId), refetchInterval: 3000 })
   const artifactsQuery = useQuery({ queryKey: ['artifacts', 'run', runId], queryFn: () => listArtifacts({ runId, limit: 100 }) })
+  // 分叉弹窗打开时才取已注册 provider 列表（与设置页共用同一份数据源）。
+  const forkProvidersQuery = useQuery({
+    queryKey: ['model-settings'],
+    queryFn: getModelSettings,
+    enabled: forkTarget !== null,
+    retry: false,
+    staleTime: 60_000,
+  })
   const run = runQuery.data
   const events = traceQuery.data?.events ?? []
   const turn = buildTurnView(events)
   const error = run && ['failed', 'interrupted'].includes(run.status)
     ? humanizeRunError(run.stop_reason, run.error)
     : null
+  // 只有终态 Run 能分叉（后端 run.fork 对非终态返回 INVALID_STATE，前端直接不给入口）。
+  const canFork = run ? runCanBeForked(run.status) : false
 
   const cancel = async (): Promise<void> => {
     try {
@@ -57,6 +80,34 @@ export default function RunDetailPage({
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : String(cause))
     }
+  }
+  const openFork = (sequence: number, label: string): void => {
+    setForkError(null)
+    setForkTarget({ sequence, label })
+  }
+  const cancelFork = (): void => {
+    // 取消：什么都不发生，弹窗关闭即可。
+    setForkTarget(null)
+    setForkError(null)
+  }
+  const confirmFork = (form: ForkFormState): void => {
+    if (!forkTarget) return
+    setForkError(null)
+    setForkBusy(true)
+    void runForkFlow(buildForkParams(runId, forkTarget.sequence, form), {
+      forkRun,
+      onSuccess: (result) => {
+        setForkBusy(false)
+        setForkTarget(null)
+        toast.success(`岔路已创建：Run ${result.run.id.slice(0, 8)}`)
+        void queryClient.invalidateQueries({ queryKey: ['runs'] })
+        onOpenConversation(result.conversation_id)
+      },
+      onError: (detail) => {
+        setForkBusy(false)
+        setForkError(detail)
+      },
+    })
   }
 
   return (
@@ -109,8 +160,13 @@ export default function RunDetailPage({
               </section>
 
               <section className="run-detail-section">
-                <div className="section-heading"><div><h2>执行过程</h2><p>人类可读的工作时间线</p></div></div>
-                <ActivityItems events={events} />
+                <div className="section-heading">
+                  <div>
+                    <h2>执行过程</h2>
+                    <p>{canFork ? '人类可读的工作时间线，每一步都可从这里重跑' : '人类可读的工作时间线'}</p>
+                  </div>
+                </div>
+                <ActivityItems events={events} onFork={canFork ? openFork : undefined} />
               </section>
 
               <section className="run-detail-section">
@@ -130,7 +186,7 @@ export default function RunDetailPage({
                   <div><dt>停止原因</dt><dd>{run.stop_reason ? stopReasonLabel(run.stop_reason) : '—'}</dd></div>
                   <div><dt>原始错误</dt><dd>{run.error ?? '—'}</dd></div>
                 </dl>
-                <ExecutionTrace events={events} />
+                <ExecutionTrace events={events} onForkEvent={canFork ? openFork : undefined} />
               </section>
             </div>
           ) : null}
@@ -141,6 +197,21 @@ export default function RunDetailPage({
         confirmLabel="停止 Run"
         onConfirm={() => void cancel()}
         onCancel={() => setConfirmCancel(false)}
+      />
+      <ForkRunDialog
+        open={forkTarget !== null}
+        busy={forkBusy}
+        error={forkError}
+        forkPointLabel={forkTarget ? `#${forkTarget.sequence} · ${forkTarget.label}` : ''}
+        sourceLabel={run?.user_message ?? null}
+        sourceProvider={traceQuery.data?.run.provider ?? null}
+        sourceModel={traceQuery.data?.run.model ?? null}
+        providers={forkProvidersQuery.data?.providers.map((item) => ({
+          provider: item.provider,
+          model: item.model,
+        }))}
+        onConfirm={confirmFork}
+        onCancel={cancelFork}
       />
     </PageShell>
   )

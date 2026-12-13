@@ -24,6 +24,8 @@ export interface ActivityEntry {
   meta?: string
   state: ActivityState
   time?: string
+  /** 该条活动对应的事件序列号（分叉点用；合并条目取最新事件）。 */
+  sequence?: number
 }
 
 /** 保留单事件到人类可读描述的转换，详细测试与 fallback 会复用。 */
@@ -82,6 +84,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         meta: event.tool_call.name,
         state: 'active',
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       }
       toolIndexes.set(event.tool_call.id, entries.length)
       toolArguments.set(event.tool_call.id, event.tool_call.arguments)
@@ -104,6 +107,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         meta: event.tool_result.tool_name,
         state,
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       }
       if (existingIndex === undefined) entries.push(next)
       else entries[existingIndex] = next
@@ -118,6 +122,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         meta: event.tool_call?.name,
         state: 'waiting',
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       })
       lastThinkingIndex = null
       continue
@@ -131,6 +136,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         meta: event.tool_call?.name,
         state: approved ? 'done' : 'failed',
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       })
       lastThinkingIndex = null
       continue
@@ -142,6 +148,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         label: '思考下一步',
         state: 'active',
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       }
       lastThinkingIndex = entries.length
       entries.push(entry)
@@ -158,6 +165,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
           : undefined,
         state: failed ? 'failed' : event.type === 'run_budget_warning' ? 'waiting' : 'active',
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       })
       lastThinkingIndex = null
       continue
@@ -169,6 +177,8 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         ...entries[lastThinkingIndex],
         label: hasTools ? '已选择下一步动作' : '已生成回复',
         state: 'done',
+        // 合并条目的分叉点跟随最新事件（模型答完这一刻）。
+        sequence: event.sequence,
       }
       continue
     }
@@ -179,6 +189,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         label: '保存有用上下文',
         state: 'active',
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       })
       continue
     }
@@ -189,6 +200,7 @@ export function buildActivityEntries(events: AgentEvent[]): ActivityEntry[] {
         label: event.type === 'agent_completed' ? '执行完成' : '执行失败',
         state: event.type === 'agent_completed' ? 'done' : 'failed',
         time: formatEventTime(event.event_time),
+        sequence: event.sequence,
       })
     }
   }
@@ -239,9 +251,12 @@ export function ActivityTechnicalDetails({
 export function ActivityItems({
   events,
   limit,
+  onFork,
 }: {
   events: AgentEvent[]
   limit?: number
+  /** 提供时在每条活动旁渲染「从此重跑」入口（仅运行详情页使用）。 */
+  onFork?: (sequence: number, label: string) => void
 }): React.JSX.Element {
   const entries = buildActivityEntries(events)
   if (entries.length === 0) {
@@ -259,7 +274,20 @@ export function ActivityItems({
           </span>
           <div className="activity-item__content">
             <div>{entry.label}</div>
-            {entry.time ? <time>{entry.time}</time> : null}
+            <span className="activity-item__aside">
+              {entry.time ? <time>{entry.time}</time> : null}
+              {onFork && entry.sequence !== undefined ? (
+                <button
+                  type="button"
+                  className="fork-entry"
+                  title={`从第 ${entry.sequence} 个事件重跑：${entry.label}`}
+                  aria-label={`从第 ${entry.sequence} 个事件从这里重跑`}
+                  onClick={() => onFork(entry.sequence as number, entry.label)}
+                >
+                  从此重跑
+                </button>
+              ) : null}
+            </span>
           </div>
         </li>
       ))}

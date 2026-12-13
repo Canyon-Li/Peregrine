@@ -240,4 +240,37 @@ describe('ActivityItems', () => {
     expect(html).toContain('压缩')
     expect(html).toContain('暂无压缩')
   })
+
+  it('提供 onFork 时每条活动旁出现「从此重跑」入口，带事件序列号', () => {
+    const events = [
+      event({ event_id: 'model', sequence: 1, type: 'model_started' }),
+      event({
+        event_id: 'model-done',
+        sequence: 2,
+        type: 'model_completed',
+        message: { role: 'assistant', content: '中间结论' },
+      }),
+      event({
+        event_id: 'tool',
+        sequence: 3,
+        type: 'tool_started',
+        tool_call: { id: 'c1', name: 'read_file', arguments: {} },
+      }),
+    ]
+    const html = renderToStaticMarkup(
+      <ActivityItems events={events} onFork={() => {}} />,
+    )
+    // 两条活动（已生成回复 [model_started+model_completed 合并，序列号跟随
+    // 最新事件] / 运行 read_file）各有入口，标题带上各自的事件序列号（分叉点）。
+    expect((html.match(/fork-entry/g) ?? []).length).toBe(2)
+    expect(html).toContain('从第 2 个事件重跑')
+    expect(html).toContain('从第 3 个事件重跑')
+  })
+
+  it('不提供 onFork 时不渲染分叉入口（侧栏不受影响）', () => {
+    const html = renderToStaticMarkup(
+      <ActivityItems events={[event({ event_id: 's', sequence: 1, type: 'model_started' })]} />,
+    )
+    expect(html).not.toContain('fork-entry')
+  })
 })

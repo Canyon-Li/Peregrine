@@ -47,7 +47,14 @@ function eventMeta(event: AgentEvent): string {
   return parts.join(' · ')
 }
 
-export default function ExecutionTrace({ events }: { events: AgentEvent[] }): React.JSX.Element {
+export default function ExecutionTrace({
+  events,
+  onForkEvent,
+}: {
+  events: AgentEvent[]
+  /** 提供时在每个事件旁渲染「从此重跑」入口（仅运行详情页使用）。 */
+  onForkEvent?: (sequence: number, label: string) => void
+}): React.JSX.Element {
   const [filter, setFilter] = useState<TraceFilter>('all')
   const filtered = useMemo(() => events.filter((event) => matches(event, filter)), [events, filter])
   const groups = useMemo(() => buildTraceGroups(filtered), [filtered])
@@ -78,7 +85,25 @@ export default function ExecutionTrace({ events }: { events: AgentEvent[] }): Re
                 <summary>
                   <time>{time(event.event_time)}</time>
                   <span>{event.type.replaceAll('_', ' ')}</span>
-                  <small>{eventMeta(event)}</small>
+                  <span className="trace-event__meta">
+                    <small>{eventMeta(event)}</small>
+                    {onForkEvent ? (
+                      <button
+                        type="button"
+                        className="fork-entry"
+                        title={`从第 ${event.sequence} 个事件从这里重跑`}
+                        aria-label={`从第 ${event.sequence} 个事件从这里重跑`}
+                        // 按钮在 summary 内：拦下默认行为，避免误展开详情。
+                        onClick={(click) => {
+                          click.preventDefault()
+                          click.stopPropagation()
+                          onForkEvent(event.sequence, event.type.replaceAll('_', ' '))
+                        }}
+                      >
+                        从此重跑
+                      </button>
+                    ) : null}
+                  </span>
                 </summary>
                 <pre>{JSON.stringify(event, null, 2)}</pre>
               </details>

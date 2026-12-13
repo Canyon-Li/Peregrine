@@ -53,6 +53,36 @@ export async function recoverRun(
   return rpcClient.call(RpcMethods.runRecover, { run_id: runId })
 }
 
+/** 分叉的重跑语义：restart 重来（工具重新执行）｜ replay 重放（零副作用）。 */
+export type ForkRunMode = 'restart' | 'replay'
+
+/** run.fork 的参数：instruction / provider / model 省略时沿用默认。
+ * replay 模式下禁止携带 instruction（后端 -32602：重放输入必须与存档逐字一致）。
+ */
+export interface ForkRunParams {
+  run_id: string
+  event_sequence: number
+  mode?: ForkRunMode
+  instruction?: string
+  provider?: string
+  model?: string
+}
+
+/** run.fork 的返回：岔路挂在新会话上，源 Run / 源会话不变；mode 为本次语义回显。 */
+export interface ForkRunResult {
+  forked_from_run_id: string
+  fork_event_sequence: number
+  mode: ForkRunMode
+  run: Run
+  conversation_id: string
+  result: AgentResult | null
+}
+
+/** 从终态 Run 的某个事件点开一条岔路（新会话 + 新 Run，工具重新执行）。 */
+export async function forkRun(params: ForkRunParams): Promise<ForkRunResult> {
+  return rpcClient.call(RpcMethods.runFork, { ...params })
+}
+
 export async function getRunTrace(
   runId: string,
 ): Promise<{ run: AgentRunTrace; events: AgentEvent[]; usage: RunUsageSummary }> {
