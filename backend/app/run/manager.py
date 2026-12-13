@@ -285,11 +285,13 @@ class RunManager:
         *,
         conversation_id: str | None = None,
         status: RunStatus | str | None = None,
+        forked_from_run_id: str | None = None,
         limit: int = 20,
     ) -> tuple[Run, ...]:
         return await self._run_store.list_runs(
             conversation_id=conversation_id,
             status=status,
+            forked_from_run_id=forked_from_run_id,
             limit=limit,
         )
 

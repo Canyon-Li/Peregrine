@@ -273,4 +273,62 @@ describe('ActivityItems', () => {
     )
     expect(html).not.toContain('fork-entry')
   })
+
+  it('被分叉过的 Run：时间线在分叉点事件处渲染「历史在这里拐了弯」标记', () => {
+    const events = [
+      event({ event_id: 'e1', sequence: 1, type: 'model_started' }),
+      event({
+        event_id: 'e2',
+        sequence: 2,
+        type: 'model_completed',
+        message: { role: 'assistant', content: '第一步' },
+      }),
+      event({
+        event_id: 'e3',
+        sequence: 3,
+        type: 'tool_started',
+        tool_call: { id: 'c1', name: 'read_file', arguments: {} },
+      }),
+    ]
+    const html = renderToStaticMarkup(
+      <ActivityItems
+        events={events}
+        forkMarkers={[{ sequence: 2, count: 1 }]}
+        onCompareFork={() => {}}
+      />,
+    )
+    // 标记行 + 对比入口，位于分叉点（第 2 个事件，已生成回复）之后。
+    expect(html).toContain('activity-item--forked')
+    expect(html).toContain('历史在这里拐了弯')
+    expect(html).toContain('对比岔路')
+    expect(html).toContain('对比从第 2 个事件分出的岔路')
+    // 标记在该条目之后、下一条活动（运行 read_file，尚未完成）之前。
+    const forkAt = html.indexOf('历史在这里拐了弯')
+    expect(html.indexOf('已生成回复')).toBeLessThan(forkAt)
+    expect(forkAt).toBeLessThan(html.indexOf('读取文件'))
+    expect(html).toContain('activity-item__marker--fork')
+  })
+
+  it('同一分叉点有多条岔路时，标记上注明岔路数', () => {
+    const html = renderToStaticMarkup(
+      <ActivityItems
+        events={[event({ event_id: 'e1', sequence: 1, type: 'model_started' })]}
+        forkMarkers={[{ sequence: 1, count: 3 }]}
+        onCompareFork={() => {}}
+      />,
+    )
+    expect(html).toContain('3 条岔路')
+  })
+
+  it('没有岔路时不渲染标记；有标记但未接对比入口时只渲染标记本身', () => {
+    const events = [event({ event_id: 'e1', sequence: 1, type: 'model_started' })]
+    expect(
+      renderToStaticMarkup(<ActivityItems events={events} />),
+    ).not.toContain('历史在这里拐了弯')
+    const html = renderToStaticMarkup(
+      <ActivityItems events={events} forkMarkers={[{ sequence: 1, count: 1 }]} />,
+    )
+    expect(html).toContain('历史在这里拐了弯')
+    expect(html).not.toContain('对比岔路')
+  })
 })

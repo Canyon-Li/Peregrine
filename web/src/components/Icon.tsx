@@ -12,6 +12,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  GitBranch,
   ListChecks,
   MessageSquare,
   MoreHorizontal,
@@ -51,6 +52,7 @@ export type IconName =
   | 'panelClose'
   | 'panelOpen'
   | 'file'
+  | 'fork'
   | 'close'
   | 'pause'
   | 'agent'
@@ -78,6 +80,7 @@ const ICONS: Record<IconName, LucideIcon> = {
   panelClose: PanelLeftClose,
   panelOpen: PanelLeftOpen,
   file: FileText,
+  fork: GitBranch,
   close: X,
   pause: Pause,
   agent: Bot,

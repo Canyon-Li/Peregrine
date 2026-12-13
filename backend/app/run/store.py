@@ -53,6 +53,9 @@ ON runs(conversation_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_updated
 ON runs(status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_runs_fork_parent
+ON runs(forked_from_run_id);
 """
 
 # 旧库迁移：为已存在的 runs 表补齐 provenance / fork 列（新库由 _SCHEMA 直接创建）。
@@ -162,9 +165,14 @@ class SQLiteRunStore:
         *,
         conversation_id: str | None = None,
         status: RunStatus | str | None = None,
+        forked_from_run_id: str | None = None,
         limit: int = 20,
     ) -> tuple[Run, ...]:
-        """按创建时间倒序列出 Run；支持按会话 / 状态简单过滤。"""
+        """按创建时间倒序列出 Run；支持按会话 / 状态 / 分叉父 Run 过滤。
+
+        ``forked_from_run_id`` 用于「某个 Run 的岔路」（分叉 Run 在新会话里，
+        不能靠 conversation 过滤找到；见工单 05）。
+        """
 
         if limit < 1:
             raise ValueError("limit must be at least 1")
@@ -173,6 +181,11 @@ class SQLiteRunStore:
         if conversation_id is not None:
             clauses.append("conversation_id = ?")
             parameters.append(_required_identifier(conversation_id, "conversation_id"))
+        if forked_from_run_id is not None:
+            clauses.append("forked_from_run_id = ?")
+            parameters.append(
+                _required_identifier(forked_from_run_id, "forked_from_run_id")
+            )
         if status is not None:
             clauses.append("status = ?")
             parameters.append(RunStatus(status).value)

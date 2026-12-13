@@ -13,6 +13,8 @@ import type {
 export interface RunListQuery {
   conversationId?: string
   status?: string
+  /** 按分叉父 Run 过滤：找「某个 Run 的岔路」（分叉 Run 在新会话里）。 */
+  forkedFromRunId?: string
   limit?: number
 }
 
@@ -20,6 +22,7 @@ export async function listRuns(query: RunListQuery = {}): Promise<Run[]> {
   const params: Record<string, unknown> = {}
   if (query.conversationId) params.conversation_id = query.conversationId
   if (query.status) params.status = query.status
+  if (query.forkedFromRunId) params.forked_from_run_id = query.forkedFromRunId
   params.limit = query.limit ?? 50
   const data = await rpcClient.call<{ runs: Run[] }>(RpcMethods.runList, params)
   return data.runs

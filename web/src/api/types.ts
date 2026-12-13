@@ -52,6 +52,9 @@ export interface Run {
   error: string | null
   stop_reason: string | null
   recovered_from_run_id: string | null
+  /** 分叉血缘（仅分叉 Run 非空）：父 Run + 分叉点事件序列号（运行库）。 */
+  forked_from_run_id: string | null
+  fork_event_sequence: number | null
   source: string | null
   source_id: string | null
   scheduled_for: string | null
@@ -178,6 +181,9 @@ export interface AgentRunTrace {
   completed_at: string | null
   provider: string | null
   model: string | null
+  /** 分叉血缘镜像（Trace 库冗余，与运行库 runs 表一致）。 */
+  forked_from_run_id: string | null
+  fork_event_sequence: number | null
   steps: number
   stop_reason: string | null
   input_tokens: number

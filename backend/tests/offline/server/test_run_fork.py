@@ -603,6 +603,95 @@ def test_fork_records_lineage_in_run_store_and_trace_store(make_app) -> None:
             assert fork2_trace["fork_event_sequence"] == fork1_sequence
 
 
+def test_run_list_forked_from_filter(make_app) -> None:
+    """run.list 按分叉父 Run 过滤：前端「某个 Run 的岔路」取数接缝。
+
+    分叉 Run 挂在新会话里，conversation 过滤够不着；本测试经由 run.fork
+    驱动全链路后，用 forked_from_run_id 找回全部直接子岔路（含分叉点），
+    且不混入嵌套分叉或无关 Run。
+    """
+
+    app, _, _ = make_app(
+        responses=[
+            _model_response(content="源任务完成"),
+            _model_response(content="岔路甲完成"),
+            _model_response(content="岔路乙完成"),
+        ]
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect("/rpc") as websocket:
+            conversation_id = _create_conversation(websocket, 1)
+            source_run_id, _ = _send_and_get_run_id(
+                websocket, 2, conversation_id, SOURCE_USER_MESSAGE
+            )
+            _, source_events = _trace_run_and_events(websocket, 3, source_run_id)
+            source_sequence = _event_sequence_by_message_content(
+                source_events, "源任务完成"
+            )
+
+            fork1_run_id = _require_result(
+                _rpc_call(
+                    websocket,
+                    4,
+                    "run.fork",
+                    {"run_id": source_run_id, "event_sequence": source_sequence},
+                )[0]
+            )["run"]["id"]
+            _, fork1_events = _trace_run_and_events(websocket, 5, fork1_run_id)
+            fork1_sequence = _event_sequence_by_message_content(
+                fork1_events, "岔路甲完成"
+            )
+            fork2_run_id = _require_result(
+                _rpc_call(
+                    websocket,
+                    6,
+                    "run.fork",
+                    {"run_id": source_run_id, "event_sequence": source_sequence},
+                )[0]
+            )["run"]["id"]
+            nested_run_id = _require_result(
+                _rpc_call(
+                    websocket,
+                    7,
+                    "run.fork",
+                    {"run_id": fork1_run_id, "event_sequence": fork1_sequence},
+                )[0]
+            )["run"]["id"]
+
+            forks = _require_result(
+                _rpc_call(
+                    websocket,
+                    8,
+                    "run.list",
+                    {"forked_from_run_id": source_run_id},
+                )[0]
+            )["runs"]
+            assert {item["id"] for item in forks} == {fork1_run_id, fork2_run_id}
+            by_id = {item["id"]: item for item in forks}
+            assert (
+                by_id[fork1_run_id]["fork_event_sequence"] == source_sequence
+            )
+            # 嵌套分叉不在直接子岔路里；以岔路为父能单独查到。
+            nested = _require_result(
+                _rpc_call(
+                    websocket,
+                    9,
+                    "run.list",
+                    {"forked_from_run_id": fork1_run_id},
+                )[0]
+            )["runs"]
+            assert {item["id"] for item in nested} == {nested_run_id}
+
+            # 参数校验：非字符串报 INVALID_PARAMS。
+            error = _rpc_call(
+                websocket,
+                10,
+                "run.list",
+                {"forked_from_run_id": 42},
+            )[0]
+            assert error["error"]["code"] == -32602
+
+
 # ---------------------------------------------------------------------------
 # 分叉：任意终态 Run
 # ---------------------------------------------------------------------------

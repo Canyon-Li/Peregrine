@@ -4,6 +4,8 @@ import { listArtifacts } from '../api/artifacts'
 import { getRun, getRunTrace } from '../api/runs'
 import type { AgentEvent, Run, RunUsageSummary } from '../api/types'
 import { buildContextSteps, mergeRunEvents } from '../agent/runAnalysis'
+import type { ForkPointMarker } from '../agent/runCompare'
+import { placeForkMarkers } from '../agent/runCompare'
 import {
   buildTurnView,
   formatDuration,
@@ -252,11 +254,18 @@ export function ActivityItems({
   events,
   limit,
   onFork,
+  forkMarkers,
+  onCompareFork,
 }: {
   events: AgentEvent[]
   limit?: number
   /** 提供时在每条活动旁渲染「从此重跑」入口（仅运行详情页使用）。 */
   onFork?: (sequence: number, label: string) => void
+  /** 分叉点标记（run.list 按 forked_from_run_id 归组）：提供时在分叉点事件
+   *  所在条目后渲染「历史在这里拐了弯」（仅运行详情页使用）。 */
+  forkMarkers?: ForkPointMarker[]
+  /** 提供时在标记旁渲染「对比岔路」入口，进入双栏对比视图。 */
+  onCompareFork?: (sequence: number) => void
 }): React.JSX.Element {
   const entries = buildActivityEntries(events)
   if (entries.length === 0) {
@@ -264,25 +273,56 @@ export function ActivityItems({
   }
   const visible = limit === undefined ? entries : entries.slice(-limit)
   const hiddenCount = entries.length - visible.length
+  const rows = placeForkMarkers(visible, forkMarkers ?? [])
   return (
     <>
     <ol className="activity-list">
-      {visible.map((entry) => (
-        <li key={entry.id} className={`activity-item activity-item--${entry.state}`}>
-          <span className="activity-item__marker">
-            {entry.state === 'done' ? <Icon name="check" size={11} /> : null}
+      {rows.map((row) => row.kind === 'fork' ? (
+        <li
+          key={`fork-${row.marker.sequence}`}
+          className="activity-item activity-item--forked"
+        >
+          <span className="activity-item__marker activity-item__marker--fork">
+            <Icon name="fork" size={11} />
           </span>
           <div className="activity-item__content">
-            <div>{entry.label}</div>
-            <span className="activity-item__aside">
-              {entry.time ? <time>{entry.time}</time> : null}
-              {onFork && entry.sequence !== undefined ? (
+            <div className="activity-item__fork-label">
+              历史在这里拐了弯
+              {row.marker.count > 1 ? (
+                <span className="activity-item__fork-count">{row.marker.count} 条岔路</span>
+              ) : null}
+            </div>
+            {onCompareFork ? (
+              <span className="activity-item__aside">
                 <button
                   type="button"
                   className="fork-entry"
-                  title={`从第 ${entry.sequence} 个事件重跑：${entry.label}`}
-                  aria-label={`从第 ${entry.sequence} 个事件从这里重跑`}
-                  onClick={() => onFork(entry.sequence as number, entry.label)}
+                  title={`对比从第 ${row.marker.sequence} 个事件分出的岔路`}
+                  aria-label={`对比从第 ${row.marker.sequence} 个事件分出的岔路`}
+                  onClick={() => onCompareFork(row.marker.sequence)}
+                >
+                  对比岔路
+                </button>
+              </span>
+            ) : null}
+          </div>
+        </li>
+      ) : (
+        <li key={row.entry.id} className={`activity-item activity-item--${row.entry.state}`}>
+          <span className="activity-item__marker">
+            {row.entry.state === 'done' ? <Icon name="check" size={11} /> : null}
+          </span>
+          <div className="activity-item__content">
+            <div>{row.entry.label}</div>
+            <span className="activity-item__aside">
+              {row.entry.time ? <time>{row.entry.time}</time> : null}
+              {onFork && row.entry.sequence !== undefined ? (
+                <button
+                  type="button"
+                  className="fork-entry"
+                  title={`从第 ${row.entry.sequence} 个事件重跑：${row.entry.label}`}
+                  aria-label={`从第 ${row.entry.sequence} 个事件从这里重跑`}
+                  onClick={() => onFork(row.entry.sequence as number, row.entry.label)}
                 >
                   从此重跑
                 </button>

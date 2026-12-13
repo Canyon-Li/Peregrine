@@ -33,6 +33,14 @@ async def run_list(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
             RpcErrorCode.INVALID_PARAMS,
             "conversation_id must be a string",
         )
+    # 按分叉父 Run 过滤：找「某个 Run 的岔路」（分叉 Run 挂在新会话里，
+    # conversation 过滤够不着；工单 05 的时间线标记与双栏对比靠它取数）。
+    forked_from_run_id = params.get("forked_from_run_id")
+    if forked_from_run_id is not None and not isinstance(forked_from_run_id, str):
+        raise JsonRpcError(
+            RpcErrorCode.INVALID_PARAMS,
+            "forked_from_run_id must be a string",
+        )
     status = params.get("status")
     if status is not None:
         try:
@@ -46,6 +54,7 @@ async def run_list(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
     runs = await ctx.application.run_manager.list_runs(
         conversation_id=conversation_id,
         status=status,
+        forked_from_run_id=forked_from_run_id,
         limit=limit,
     )
     return {"runs": runs, "count": len(runs)}

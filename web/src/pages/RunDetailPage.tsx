@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { listArtifacts } from '../api/artifacts'
 import { getModelSettings } from '../api/modelSettings'
-import { cancelRun, forkRun, getRun, getRunTrace, recoverRun } from '../api/runs'
+import { cancelRun, forkRun, getRun, getRunTrace, listRuns, recoverRun } from '../api/runs'
 import type { ForkErrorDetail, ForkFormState } from '../agent/forkFlow'
 import { buildForkParams, runCanBeForked, runForkFlow } from '../agent/forkFlow'
 import { runModeLabel, runStatusLabel, stopReasonLabel } from '../agent/labels'
+import { buildForkMarkers } from '../agent/runCompare'
 import { buildTurnView, formatDuration, formatTokens, humanizeRunError } from '../agent/turnPresentation'
 import ArtifactList from '../components/ArtifactList'
 import ContextInspector from '../components/ContextInspector'
@@ -16,6 +17,7 @@ import ForkRunDialog from '../components/ForkRunDialog'
 import { Icon } from '../components/Icon'
 import { ErrorState, LoadingState } from '../components/PageStates'
 import { PageShell } from '../components/PageShell'
+import RunCompareDialog from '../components/RunCompareDialog'
 import { ActivityItems } from '../components/RunActivity'
 import RunBadge from '../components/RunBadge'
 import UsageInspector from '../components/UsageInspector'
@@ -41,9 +43,17 @@ export default function RunDetailPage({
   const [forkTarget, setForkTarget] = useState<ForkTarget | null>(null)
   const [forkBusy, setForkBusy] = useState(false)
   const [forkError, setForkError] = useState<ForkErrorDetail | null>(null)
+  // 双栏对比选中的岔路 Run（null = 弹窗关闭）。
+  const [compareForkId, setCompareForkId] = useState<string | null>(null)
   const runQuery = useQuery({ queryKey: ['run', runId], queryFn: () => getRun(runId), refetchInterval: 3000 })
   const traceQuery = useQuery({ queryKey: ['run-trace', runId], queryFn: () => getRunTrace(runId), refetchInterval: 3000 })
   const artifactsQuery = useQuery({ queryKey: ['artifacts', 'run', runId], queryFn: () => listArtifacts({ runId, limit: 100 }) })
+  // 本 Run 的岔路（分叉 Run 在新会话里，按血缘而不是会话过滤）。
+  const forksQuery = useQuery({
+    queryKey: ['run-forks', runId],
+    queryFn: () => listRuns({ forkedFromRunId: runId }),
+    refetchInterval: 5000,
+  })
   // 分叉弹窗打开时才取已注册 provider 列表（与设置页共用同一份数据源）。
   const forkProvidersQuery = useQuery({
     queryKey: ['model-settings'],
@@ -60,6 +70,9 @@ export default function RunDetailPage({
     : null
   // 只有终态 Run 能分叉（后端 run.fork 对非终态返回 INVALID_STATE，前端直接不给入口）。
   const canFork = run ? runCanBeForked(run.status) : false
+  // 岔路列表按创建时间倒序；同一分叉点存在多条岔路时，标记入口默认对比最新一条。
+  const forks = forksQuery.data ?? []
+  const forkMarkers = useMemo(() => buildForkMarkers(forks), [forks])
 
   const cancel = async (): Promise<void> => {
     try {
@@ -101,6 +114,7 @@ export default function RunDetailPage({
         setForkTarget(null)
         toast.success(`岔路已创建：Run ${result.run.id.slice(0, 8)}`)
         void queryClient.invalidateQueries({ queryKey: ['runs'] })
+        void queryClient.invalidateQueries({ queryKey: ['run-forks', runId] })
         onOpenConversation(result.conversation_id)
       },
       onError: (detail) => {
@@ -108,6 +122,11 @@ export default function RunDetailPage({
         setForkError(detail)
       },
     })
+  }
+  /** 从时间线标记进入对比：默认对比该分叉点最新的一条岔路。 */
+  const openCompareAt = (sequence: number): void => {
+    const latest = forks.find((fork) => fork.fork_event_sequence === sequence)
+    if (latest) setCompareForkId(latest.id)
   }
 
   return (
@@ -166,8 +185,49 @@ export default function RunDetailPage({
                     <p>{canFork ? '人类可读的工作时间线，每一步都可从这里重跑' : '人类可读的工作时间线'}</p>
                   </div>
                 </div>
-                <ActivityItems events={events} onFork={canFork ? openFork : undefined} />
+                <ActivityItems
+                  events={events}
+                  onFork={canFork ? openFork : undefined}
+                  forkMarkers={forkMarkers}
+                  onCompareFork={forkMarkers.length > 0 ? openCompareAt : undefined}
+                />
               </section>
+
+              {forks.length > 0 ? (
+                <section className="run-detail-section">
+                  <div className="section-heading">
+                    <div>
+                      <h2>岔路</h2>
+                      <p>从这条 Run 分叉出去的重来与重放，可并排对比两条时间线</p>
+                    </div>
+                  </div>
+                  <ul className="run-forks">
+                    {forks.map((fork) => (
+                      <li key={fork.id} className="run-forks__item">
+                        <div className="run-forks__info">
+                          <strong>{fork.user_message || '未命名岔路'}</strong>
+                          <span className="run-forks__meta">
+                            Run {fork.id.slice(0, 8)}
+                            {fork.fork_event_sequence !== null
+                              ? ` · 分叉自第 ${fork.fork_event_sequence} 个事件`
+                              : ''}
+                            {' · '}{formatForkTime(fork.created_at)}
+                          </span>
+                        </div>
+                        <RunBadge status={fork.status} />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title={`对比本 Run 与岔路 Run ${fork.id.slice(0, 8)}`}
+                          onClick={() => setCompareForkId(fork.id)}
+                        >
+                          <Icon name="fork" size={14} /> 对比
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
 
               <section className="run-detail-section">
                 <div className="section-heading"><div><h2>上下文</h2><p>每个模型步骤的输入与压缩</p></div></div>
@@ -213,8 +273,24 @@ export default function RunDetailPage({
         onConfirm={confirmFork}
         onCancel={cancelFork}
       />
+      <RunCompareDialog
+        open={compareForkId !== null}
+        onClose={() => setCompareForkId(null)}
+        sourceRun={run ?? null}
+        sourceEvents={events}
+        sourceProvider={traceQuery.data?.run.provider ?? null}
+        sourceModel={traceQuery.data?.run.model ?? null}
+        forks={forks}
+        forkRunId={compareForkId}
+        onSelectFork={setCompareForkId}
+      />
     </PageShell>
   )
+}
+
+function formatForkTime(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString('zh-CN')
 }
 
 export function RunArtifactsSection({

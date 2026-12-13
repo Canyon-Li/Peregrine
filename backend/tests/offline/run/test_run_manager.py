@@ -848,6 +848,45 @@ async def test_list_runs_status_filter(manager_factory) -> None:
     assert await manager.list_runs(status=RunStatus.RUNNING) == ()
 
 
+async def test_list_runs_fork_parent_filter(manager_factory) -> None:
+    """按分叉父 Run 过滤：分叉 Run 在新会话里，靠血缘而不是会话找到。"""
+
+    build_manager = manager_factory
+    registry, _ = fake_registry([model_response(content="完成")])
+    manager, run_store, _ = await build_manager(registry)
+
+    source, _ = await manager.start("源任务", conversation_id="conv-source")
+    await manager.wait(source)
+    other, _ = await manager.start("无关任务", conversation_id="conv-other")
+    await manager.wait(other)
+
+    fork_a = await run_store.create(
+        conversation_id="conv-fork-a",
+        user_message="岔路甲",
+        forked_from_run_id=source,
+        fork_event_sequence=3,
+    )
+    fork_b = await run_store.create(
+        conversation_id="conv-fork-b",
+        user_message="岔路乙",
+        forked_from_run_id=source,
+        fork_event_sequence=5,
+    )
+    nested = await run_store.create(
+        conversation_id="conv-fork-c",
+        user_message="岔路的岔路",
+        forked_from_run_id=fork_a.id,
+        fork_event_sequence=2,
+    )
+
+    forks = await manager.list_runs(forked_from_run_id=source)
+    # 只列直接子岔路（嵌套分叉归其父管），按创建时间倒序。
+    assert [item.id for item in forks] == [fork_b.id, fork_a.id]
+    assert all(item.forked_from_run_id == source for item in forks)
+    assert await manager.list_runs(forked_from_run_id=fork_a.id) == (nested,)
+    assert await manager.list_runs(forked_from_run_id=other) == ()
+
+
 # ---------------------------------------------------------------------------
 # 11. 普通 start 不自动恢复（只有 recover 显式加载 Checkpoint）
 # ---------------------------------------------------------------------------

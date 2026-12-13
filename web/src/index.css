@@ -5060,3 +5060,267 @@ kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; bac
   margin: 0;
   color: var(--text-secondary);
 }
+
+/* ============ Run 详情：分叉点标记 + 岔路列表 + 双栏对比 ============ */
+
+/* 时间线上的「历史在这里拐了弯」标记行（插在分叉点条目之后）。 */
+.activity-item--forked {
+  color: var(--accent);
+}
+
+.activity-item__marker--fork {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.activity-item__fork-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-weight: 630;
+}
+
+.activity-item__fork-count {
+  padding: 1px 7px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  font-weight: 400;
+}
+
+/* 详情页的岔路清单：每条岔路一行，带对比入口。 */
+.run-forks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-forks__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.run-forks__info {
+  min-width: 0;
+  flex: 1;
+}
+
+.run-forks__info strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+
+.run-forks__meta {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+}
+
+/* 岔路双栏对比弹窗：宽幅、内部滚动。 */
+.dialog--compare {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 960px);
+  max-height: min(86vh, 780px);
+}
+
+.dialog--compare .dialog__header-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dialog--compare .dialog__title {
+  margin: 0;
+}
+
+/* 弹窗里的对比视图：头部三栏（原 Run / 分叉点 / 岔路 Run）+ 筛选 + 对齐行。 */
+.run-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  margin-top: 12px;
+}
+
+/* 追踪区的筛选条是吸顶样式（负 margin），弹窗里不需要。 */
+.run-compare .trace-filters {
+  position: static;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border-bottom: none;
+  background: transparent;
+}
+
+.compare-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.compare-side {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.compare-side__tag {
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.02em;
+}
+
+.compare-side__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+
+.compare-side__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+}
+
+.compare-header__middle {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+}
+
+.compare-header__fork-point {
+  padding: 3px 11px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+.compare-header__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+}
+
+.compare-header__switch .input {
+  height: 26px;
+  max-width: 220px;
+  font-size: var(--fs-small);
+}
+
+/* 按步骤对齐的双栏行：标签列 + 左右两个事件栏。 */
+.compare-rows {
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+
+.compare-row {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.compare-row--diverged {
+  background: rgba(163, 75, 70, 0.06);
+}
+
+.compare-row__label {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+}
+
+.compare-row__divergence {
+  color: var(--danger);
+  font-weight: 630;
+}
+
+.compare-row__hint {
+  color: var(--text-tertiary);
+}
+
+.compare-cell {
+  min-width: 0;
+}
+
+.compare-cell--empty {
+  color: var(--text-tertiary);
+  font-size: var(--fs-small);
+}
+
+.compare-cell__events {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.compare-cell__events li {
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.compare-cell__events li small {
+  display: block;
+  color: var(--text-tertiary);
+  font-size: var(--fs-micro);
+}
+
+.compare-cell__events li.is-failed {
+  color: var(--danger);
+}
+
+.compare-loading {
+  padding: 28px 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-small);
+  text-align: center;
+}
+
+@media (max-width: 860px) {
+  .compare-header {
+    grid-template-columns: 1fr;
+  }
+
+  .compare-row {
+    grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+}

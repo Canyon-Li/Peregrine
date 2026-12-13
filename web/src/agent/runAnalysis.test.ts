@@ -88,6 +88,8 @@ describe('trace', () => {
       error: null,
       stop_reason: 'final_answer',
       recovered_from_run_id: null,
+      forked_from_run_id: null,
+      fork_event_sequence: null,
       source: null,
       source_id: null,
       scheduled_for: null,

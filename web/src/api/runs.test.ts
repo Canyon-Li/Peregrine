@@ -6,10 +6,20 @@ const { callMock } = vi.hoisted(() => ({ callMock: vi.fn() }))
 
 vi.mock('../rpc', () => ({ rpcClient: { call: callMock } }))
 
-import { forkRun } from './runs'
+import { forkRun, listRuns } from './runs'
 
 describe('runs api', () => {
   beforeEach(() => callMock.mockReset())
+
+  it('listRuns 按分叉父 Run 过滤：forkedFromRunId 封送为 forked_from_run_id', async () => {
+    callMock.mockResolvedValue({ runs: [] })
+    await listRuns({ forkedFromRunId: 'run-1' })
+    // 分叉 Run 挂在新会话里，只能按血缘过滤取「某个 Run 的岔路」。
+    expect(callMock).toHaveBeenCalledWith('run.list', {
+      forked_from_run_id: 'run-1',
+      limit: 50,
+    })
+  })
 
   it('forkRun 发送 run.fork 与完整参数', async () => {
     callMock.mockResolvedValue({
