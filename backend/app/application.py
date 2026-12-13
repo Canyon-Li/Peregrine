@@ -79,6 +79,7 @@ from app.model_settings import (
 from app.models.config import ModelSettings
 from app.models.registry import ModelAdapterRegistry
 from app.models.types import ModelProvider
+from app.request_archive import SQLiteRequestArchiveStore
 from app.run import RunManager, RunStatus, SQLiteRunStore
 from app.skill_learning import (
     SkillCandidateStore,
@@ -303,6 +304,7 @@ class Application:
         self.summary_store: SQLiteConversationSummaryStore | None = None
         self.trace_store: SQLiteTraceStore | None = None
         self.checkpoint_store: SQLiteCheckpointStore | None = None
+        self.request_archive_store: SQLiteRequestArchiveStore | None = None
         self.rule_store: SQLitePermissionRuleStore | None = None
         self.policy_engine: PermissionPolicyEngine | None = None
         self.approval_store: SQLiteApprovalStore | None = None
@@ -353,6 +355,8 @@ class Application:
         await trace_store.initialize()
         checkpoint_store = SQLiteCheckpointStore(database)
         await checkpoint_store.initialize()
+        request_archive_store = SQLiteRequestArchiveStore(database)
+        await request_archive_store.initialize()
         rule_store = SQLitePermissionRuleStore(database)
         await rule_store.initialize()
         policy_engine = PermissionPolicyEngine(rule_store)
@@ -508,6 +512,7 @@ class Application:
                 ),
                 task_context_provider=TaskContextProvider(task_store),
                 checkpoint_store=checkpoint_store,
+                request_archive_store=request_archive_store,
                 memory_manager=memory_manager,
                 memory_reflector=memory_reflector,
                 memory_maintenance_reflector=memory_maintenance_reflector,
@@ -563,6 +568,7 @@ class Application:
         self.summary_store = summary_store
         self.trace_store = trace_store
         self.checkpoint_store = checkpoint_store
+        self.request_archive_store = request_archive_store
         self.rule_store = rule_store
         self.policy_engine = policy_engine
         self.approval_store = approval_store

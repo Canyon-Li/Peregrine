@@ -41,6 +41,7 @@ from app.models.types import (
     ToolResult,
     add_model_usage,
 )
+from app.request_archive import SQLiteRequestArchiveStore
 from app.skills import (
     SKILL_READ_TOOL_NAME,
     Skill,
@@ -190,6 +191,7 @@ class AgentRuntime:
         context_manager: ContextManager | None = None,
         task_context_provider: TaskContextProvider | None = None,
         checkpoint_store: SQLiteCheckpointStore | None = None,
+        request_archive_store: SQLiteRequestArchiveStore | None = None,
         memory_manager: MemoryManager | None = None,
         memory_reflector: PostRunMemoryReflector | None = None,
         memory_maintenance_reflector: MemoryMaintenanceReflector | None = None,
@@ -228,6 +230,7 @@ class AgentRuntime:
         self._context_manager = context_manager or ContextManager()
         self._task_context_provider = task_context_provider
         self._checkpoint_store = checkpoint_store
+        self._request_archive_store = request_archive_store
         self._memory_manager = memory_manager
         self._memory_reflector = memory_reflector
         self._memory_maintenance_reflector = memory_maintenance_reflector
@@ -978,6 +981,22 @@ class AgentRuntime:
                     AgentStopReason.CONTEXT_ERROR,
                     step=step,
                 )
+
+            if self._request_archive_store is not None:
+                # 请求存档：在发送边界落盘最终请求消息集、工具清单与摘要水位。
+                # 独立于 Trace 事件流；落盘失败不影响本次模型调用。
+                with suppress(Exception):
+                    await self._request_archive_store.record(
+                        run_id,
+                        sequence=step,
+                        conversation_id=conversation_id,
+                        provider=resolved_provider,
+                        model=resolved_model,
+                        messages=request_messages,
+                        tools=request_tools,
+                        summary_state=current_summary_state,
+                        max_output_tokens=effective_max_output_tokens,
+                    )
 
             if not force_final_answer and not warning_appended_after_prepare:
                 request_prefix_state = _RequestPrefixState(
