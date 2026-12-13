@@ -468,44 +468,56 @@ class Application:
             MCPStatusTool(mcp_manager, configuration_error=mcp_error)
         )
 
-        runtime = AgentRuntime(
-            self.registry,
-            tool_registry,
-            provider=self.provider,
-            model=self.model,
-            system_prompt=self.system_prompt,
-            max_steps=self.max_steps,
-            max_tool_rounds=self.max_tool_rounds,
-            max_output_tokens=self.max_output_tokens,
-            approval_gate=approval_gate,
-            policy_engine=policy_engine,
-            rule_store=rule_store,
-            context_manager=ContextManager(
-                context_settings=context_settings,
-                conversation_reducer=(
-                    ConversationReducer(
-                        context_summarizer,
-                        keep_recent_conversation_blocks=(
-                            context_settings.context_keep_recent_conversation_blocks
-                        ),
-                        keep_recent_tool_rounds=(
-                            context_settings.context_keep_recent_tool_rounds
-                        ),
-                    )
-                    if context_summarizer is not None
-                    else None
+        def build_runtime(
+            provider: str | None = None,
+            model: str | None = None,
+        ) -> AgentRuntime:
+            """按 (provider, model) 构建 Runtime；None 解析为应用默认。
+
+            默认 Runtime 与分叉换模型的 Runtime 共用同一套依赖与审批链；
+            覆盖只影响对应 Run，不改全局配置。
+            """
+
+            return AgentRuntime(
+                self.registry,
+                tool_registry,
+                provider=provider or self.provider,
+                model=model or self.model,
+                system_prompt=self.system_prompt,
+                max_steps=self.max_steps,
+                max_tool_rounds=self.max_tool_rounds,
+                max_output_tokens=self.max_output_tokens,
+                approval_gate=approval_gate,
+                policy_engine=policy_engine,
+                rule_store=rule_store,
+                context_manager=ContextManager(
+                    context_settings=context_settings,
+                    conversation_reducer=(
+                        ConversationReducer(
+                            context_summarizer,
+                            keep_recent_conversation_blocks=(
+                                context_settings.context_keep_recent_conversation_blocks
+                            ),
+                            keep_recent_tool_rounds=(
+                                context_settings.context_keep_recent_tool_rounds
+                            ),
+                        )
+                        if context_summarizer is not None
+                        else None
+                    ),
                 ),
-            ),
-            task_context_provider=TaskContextProvider(task_store),
-            checkpoint_store=checkpoint_store,
-            memory_manager=memory_manager,
-            memory_reflector=memory_reflector,
-            memory_maintenance_reflector=memory_maintenance_reflector,
-            skill_store=skill_store,
-            skill_context_provider=skill_context_provider,
-            post_run_submit=self.post_run_processor.submit,
-            run_budget_config=self._run_budget_config,
-        )
+                task_context_provider=TaskContextProvider(task_store),
+                checkpoint_store=checkpoint_store,
+                memory_manager=memory_manager,
+                memory_reflector=memory_reflector,
+                memory_maintenance_reflector=memory_maintenance_reflector,
+                skill_store=skill_store,
+                skill_context_provider=skill_context_provider,
+                post_run_submit=self.post_run_processor.submit,
+                run_budget_config=self._run_budget_config,
+            )
+
+        runtime = build_runtime()
 
         run_store = SQLiteRunStore(database)
         run_manager = RunManager(
@@ -513,6 +525,7 @@ class Application:
             checkpoint_store,
             runtime,
             approval_store=approval_store,
+            runtime_factory=build_runtime,
         )
         # 启动 reconciliation（Run + Checkpoint 统一处理）。
         reconciled_runs = await run_manager.initialize()

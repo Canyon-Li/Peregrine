@@ -35,6 +35,8 @@ _STALE_RUN_ERROR = "process restarted; run did not reach a terminal state"
 _STALE_PENDING_ERROR = "process restarted; run never started"
 logger = logging.getLogger("peregrine.run.manager")
 RunFinalizer = Callable[[str], Awaitable[object] | object]
+# (provider, model) 覆盖 → Runtime；None 表示沿用应用默认（由工厂解析）。
+RuntimeFactory = Callable[[str | None, str | None], AgentRuntime]
 
 
 class RunManager:
@@ -47,6 +49,7 @@ class RunManager:
         runtime: AgentRuntime,
         approval_store: SQLiteApprovalStore | None = None,
         run_finalizers: Sequence[RunFinalizer] = (),
+        runtime_factory: RuntimeFactory | None = None,
     ) -> None:
         self._run_store = run_store
         self._checkpoint_store = checkpoint_store
@@ -54,6 +57,9 @@ class RunManager:
         # Run 取消时清理其下无人等待的 PENDING approval（可选注入）。
         self._approval_store = approval_store
         self._run_finalizers = tuple(run_finalizers)
+        # 按 (provider, model) 覆盖构建临时 Runtime 的工厂（分叉换模型用）；
+        # 未注入时带模型覆盖的启动会失败，默认 Runtime 不受影响。
+        self._runtime_factory = runtime_factory
         # 进程内正在执行的 Run → asyncio.Task（用于 cancel / wait）。
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
         # 会话内最近一次执行完成的 AgentResult（供 CLI 读取，不持久化）。
@@ -145,6 +151,11 @@ class RunManager:
         event_handler: AgentEventHandler | None = None,
         recovery_run_id: str | None = None,
         recovered_from_run_id: str | None = None,
+        forked_from_run_id: str | None = None,
+        fork_event_sequence: int | None = None,
+        fork_message_boundary: int | None = None,
+        provider: str | None = None,
+        model: str | None = None,
         source: str | None = None,
         source_id: str | None = None,
         scheduled_for: datetime | None = None,
@@ -160,12 +171,23 @@ class RunManager:
         ``source / source_id / scheduled_for / triggered_at`` 是触发来源
         provenance（如 automation_id），随 Run 一起持久化；``mode`` 是本次
         执行的模式（NORMAL / PLAN），一并持久化。
+
+        ``forked_from_run_id / fork_event_sequence / fork_message_boundary``
+        是分叉血缘（父 Run + 分叉点事件序列号 + 现场推导并持久化的消息边界），
+        随 Run 一起持久化。
+
+        ``provider / model`` 是按本次执行解析的模型覆盖（分叉换模型用）：
+        只影响这个 Run 使用的 Runtime，不改全局配置。
         """
 
+        runtime = self._runtime_for(provider, model)
         run = await self._run_store.create(
             conversation_id=conversation_id,
             user_message=user_message,
             recovered_from_run_id=recovered_from_run_id,
+            forked_from_run_id=forked_from_run_id,
+            fork_event_sequence=fork_event_sequence,
+            fork_message_boundary=fork_message_boundary,
             source=source,
             source_id=source_id,
             scheduled_for=scheduled_for,
@@ -183,10 +205,30 @@ class RunManager:
                 event_handler=event_handler,
                 recovery_run_id=recovery_run_id,
                 mode=mode,
+                runtime=runtime,
             )
         )
         self._active_tasks[run.id] = task
         return run.id, task
+
+    def _runtime_for(
+        self,
+        provider: str | None,
+        model: str | None,
+    ) -> AgentRuntime:
+        """按启动参数解析本次执行使用的 Runtime。
+
+        无覆盖时复用默认 Runtime；有覆盖时通过工厂按需构建（工厂负责把
+        None 解析为应用默认值），默认配置与全局状态不受影响。
+        """
+
+        if provider is None and model is None:
+            return self._runtime
+        if self._runtime_factory is None:
+            raise ValueError(
+                "provider/model override requires a runtime factory"
+            )
+        return self._runtime_factory(provider, model)
 
     async def wait(self, run_id: str) -> Run:
         """等待 Run 执行结束并返回最终 Run 记录（幂等，可多次调用）。"""
@@ -391,11 +433,12 @@ class RunManager:
         event_handler: AgentEventHandler | None,
         recovery_run_id: str | None,
         mode: AgentMode,
+        runtime: AgentRuntime | None = None,
     ) -> None:
         try:
             result: AgentResult | None = None
             try:
-                async for event in self._runtime.run_stream(
+                async for event in (runtime or self._runtime).run_stream(
                     user_message,
                     history=history,
                     conversation_id=conversation_id,

@@ -2,13 +2,16 @@
 
 run.recover 保持现有语义：旧 Run 保持 INTERRUPTED，创建新 Run，
 ``new_run.recovered_from_run_id = old_run.id``。不修改 Checkpoint recovery 协议。
+run.fork 从任意终态 Run 的任意事件点重开一条岔路（新会话 + 新 Run），
+完整执行链由 ConversationService.fork 收口，与 dispatch / recover 同路径。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from app.run import RunStatus
+from app.models.errors import UnsupportedProviderError
+from app.run import TERMINAL_STATUSES, RunStatus
 
 from ..dispatcher import RpcContext, RpcDispatcher
 from ..protocol import (
@@ -110,6 +113,82 @@ async def run_recover(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]
     }
 
 
+async def run_fork(params: dict[str, Any], ctx: RpcContext) -> dict[str, Any]:
+    """从任意终态 Run 的任意事件点创建新 Run（工具重新执行，审批照常走）。"""
+
+    run_id = _require_str(params, "run_id")
+    application = ctx.application
+    run = await application.run_manager.get_run(run_id)
+    if run is None:
+        raise JsonRpcError(RESOURCE_NOT_FOUND, "run not found")
+    if run.status not in TERMINAL_STATUSES:
+        raise JsonRpcError(
+            INVALID_STATE,
+            f"only a terminal run can be forked (current: {run.status.value})",
+        )
+
+    event_sequence = params.get("event_sequence")
+    if (
+        not isinstance(event_sequence, int)
+        or isinstance(event_sequence, bool)
+        or event_sequence < 0
+    ):
+        raise JsonRpcError(
+            RpcErrorCode.INVALID_PARAMS,
+            "event_sequence must be a non-negative integer",
+        )
+
+    instruction = params.get("instruction")
+    if instruction is not None and (
+        not isinstance(instruction, str) or not instruction.strip()
+    ):
+        raise JsonRpcError(
+            RpcErrorCode.INVALID_PARAMS,
+            "instruction must be a non-empty string",
+        )
+
+    provider = params.get("provider")
+    if provider is not None:
+        if not isinstance(provider, str) or not provider.strip():
+            raise JsonRpcError(
+                RpcErrorCode.INVALID_PARAMS,
+                "provider must be a non-empty string",
+            )
+        # 提前校验 provider 已注册（避免分叉 Run 启动后才失败）。
+        try:
+            application.registry.get(provider)
+        except UnsupportedProviderError as exc:
+            raise JsonRpcError(RpcErrorCode.INVALID_PARAMS, str(exc)) from exc
+    model = params.get("model")
+    if model is not None and (
+        not isinstance(model, str) or not model.strip()
+    ):
+        raise JsonRpcError(
+            RpcErrorCode.INVALID_PARAMS,
+            "model must be a non-empty string",
+        )
+
+    # 分叉的完整执行链（推导边界 → 复制会话 → 启动 → 写回）统一由
+    # ConversationService 收口，与 dispatch / recover 同路径。
+    try:
+        dispatch = await application.conversation_service.fork(
+            run_id,
+            event_sequence=event_sequence,
+            instruction=instruction,
+            provider=provider,
+            model=model,
+        )
+    except (KeyError, ValueError) as exc:
+        raise JsonRpcError(INVALID_STATE, str(exc)) from exc
+    return {
+        "forked_from_run_id": run.id,
+        "fork_event_sequence": event_sequence,
+        "run": dispatch.run,
+        "conversation_id": dispatch.conversation_id,
+        "result": dispatch.result,
+    }
+
+
 def _require_str(params: dict[str, Any], key: str) -> str:
     value = params.get(key)
     if not isinstance(value, str) or not value:
@@ -133,3 +212,4 @@ def register(dispatcher: RpcDispatcher) -> None:
     dispatcher.register("run.cancel", run_cancel)
     dispatcher.register("run.interrupt", run_interrupt)
     dispatcher.register("run.recover", run_recover)
+    dispatcher.register("run.fork", run_fork)

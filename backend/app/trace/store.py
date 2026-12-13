@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import aiosqlite
@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     completed_at TEXT,
     provider TEXT,
     model TEXT,
+    forked_from_run_id TEXT,
+    fork_event_sequence INTEGER,
     steps INTEGER NOT NULL DEFAULT 0,
     stop_reason TEXT,
     input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -52,6 +54,12 @@ CREATE INDEX IF NOT EXISTS idx_agent_events_run_sequence
 ON agent_events(run_id, sequence);
 """
 
+# 旧库迁移：为已存在的 agent_runs 表补齐 fork 血缘列（新库由 _SCHEMA 直接创建）。
+_FORK_COLUMNS = (
+    "forked_from_run_id TEXT",
+    "fork_event_sequence INTEGER",
+)
+
 
 class SQLiteTraceStore:
     """将 Agent Run 摘要和完整事件保存在 SQLite 中。"""
@@ -60,11 +68,18 @@ class SQLiteTraceStore:
         self.database_path = Path(database_path).expanduser().resolve()
 
     async def initialize(self) -> None:
-        """创建数据库目录和 Trace 数据表。"""
+        """创建数据库目录和 Trace 数据表（含幂等列迁移）。"""
 
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         async with self._connect() as database:
             await database.executescript(_SCHEMA)
+            for column in _FORK_COLUMNS:
+                try:
+                    await database.execute(
+                        f"ALTER TABLE agent_runs ADD COLUMN {column}"
+                    )
+                except aiosqlite.OperationalError:
+                    pass  # 列已存在
             await database.commit()
 
     async def record_event(self, event: AgentEvent) -> None:
@@ -208,6 +223,48 @@ class SQLiteTraceStore:
             await database.commit()
         return cursor.rowcount > 0
 
+    async def set_fork_lineage(
+        self,
+        run_id: str,
+        *,
+        forked_from_run_id: str,
+        fork_event_sequence: int,
+        conversation_id: str | None = None,
+    ) -> None:
+        """写入（或补写）一个 Run 的分叉血缘。
+
+        与运行库 ``runs`` 表的分叉字段互为镜像：运行库是事实源，Trace 侧冗余
+        记录，前端时间线不需要回查运行库即可标注分叉点。
+
+        采用 upsert 语义：分叉 Run 启动后事件可能尚未落库（agent_runs 行由
+        第一个事件创建），本方法先补一行运行摘要占位，事件到达后
+        ``record_event`` 的 INSERT OR IGNORE / UPDATE 与其合并。
+        """
+
+        async with self._connect() as database:
+            await database.execute(
+                """
+                INSERT OR IGNORE INTO agent_runs (
+                    run_id, conversation_id, status, started_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    conversation_id,
+                    RunStatus.RUNNING.value,
+                    datetime.now(UTC).isoformat(),
+                ),
+            )
+            await database.execute(
+                """
+                UPDATE agent_runs
+                SET forked_from_run_id = ?, fork_event_sequence = ?
+                WHERE run_id = ?
+                """,
+                (forked_from_run_id, fork_event_sequence, run_id),
+            )
+            await database.commit()
+
     @staticmethod
     async def _update_run(
         database: aiosqlite.Connection,
@@ -307,6 +364,16 @@ def _trace_from_row(row: aiosqlite.Row) -> AgentRunTrace:
         ),
         provider=row["provider"],
         model=row["model"],
+        forked_from_run_id=(
+            row["forked_from_run_id"]
+            if "forked_from_run_id" in row.keys()
+            else None
+        ),
+        fork_event_sequence=(
+            row["fork_event_sequence"]
+            if "fork_event_sequence" in row.keys()
+            else None
+        ),
         steps=row["steps"],
         stop_reason=row["stop_reason"],
         input_tokens=row["input_tokens"],

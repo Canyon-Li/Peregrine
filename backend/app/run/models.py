@@ -95,6 +95,13 @@ class Run(BaseModel):
     # recover 语义：recover() 启动的新 Run 在创建时一次性记录它恢复自哪个旧 Run；
     # 旧 Run 保持 INTERRUPTED（生命周期事实不伪造为 COMPLETED）。
     recovered_from_run_id: str | None = None
+    # fork 语义：从某个终态 Run 的某个 Trace 事件点分叉出的新 Run，在创建时
+    # 一次性记录父 Run、分叉点事件序列号，以及现场推导并持久化的“分叉点对应
+    # 的消息边界”（历史截断位置）。旧 Run 原封不动；分叉链可以多层嵌套
+    # （父 Run 自身也可以是分叉 Run）。
+    forked_from_run_id: str | None = None
+    fork_event_sequence: int | None = Field(default=None, ge=0)
+    fork_message_boundary: int | None = Field(default=None, ge=0)
     # 触发来源（轻量 provenance，随 Run 持久化）：
     #   source       —— manual | automation
     #   source_id    —— automation_id（或其它来源标识）
@@ -106,7 +113,13 @@ class Run(BaseModel):
     # 一次执行的模式（NORMAL / PLAN）。不是生命周期状态，只是输入语义。
     mode: AgentMode = AgentMode.NORMAL
 
-    @field_validator("id", "conversation_id", "recovered_from_run_id", "source_id")
+    @field_validator(
+        "id",
+        "conversation_id",
+        "recovered_from_run_id",
+        "forked_from_run_id",
+        "source_id",
+    )
     @classmethod
     def normalize_identifier(cls, value: str | None) -> str | None:
         if value is None:

@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS runs (
     error TEXT,
     stop_reason TEXT,
     recovered_from_run_id TEXT,
+    forked_from_run_id TEXT,
+    fork_event_sequence INTEGER,
+    fork_message_boundary INTEGER,
     source TEXT,
     source_id TEXT,
     scheduled_for TEXT,
@@ -52,8 +55,11 @@ CREATE INDEX IF NOT EXISTS idx_runs_status_updated
 ON runs(status, created_at DESC);
 """
 
-# 旧库迁移：为已存在的 runs 表补齐 provenance 列（新库由 _SCHEMA 直接创建）。
+# 旧库迁移：为已存在的 runs 表补齐 provenance / fork 列（新库由 _SCHEMA 直接创建）。
 _PROVENANCE_COLUMNS = (
+    "forked_from_run_id TEXT",
+    "fork_event_sequence INTEGER",
+    "fork_message_boundary INTEGER",
     "source TEXT",
     "source_id TEXT",
     "scheduled_for TEXT",
@@ -87,6 +93,9 @@ class SQLiteRunStore:
         conversation_id: str | None = None,
         user_message: str = "",
         recovered_from_run_id: str | None = None,
+        forked_from_run_id: str | None = None,
+        fork_event_sequence: int | None = None,
+        fork_message_boundary: int | None = None,
         source: str | None = None,
         source_id: str | None = None,
         scheduled_for: datetime | None = None,
@@ -104,8 +113,10 @@ class SQLiteRunStore:
                 INSERT INTO runs (
                     run_id, conversation_id, status, user_message,
                     created_at, updated_at, recovered_from_run_id,
+                    forked_from_run_id, fork_event_sequence,
+                    fork_message_boundary,
                     source, source_id, scheduled_for, triggered_at, mode
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -115,6 +126,9 @@ class SQLiteRunStore:
                     now,
                     now,
                     _optional_identifier(recovered_from_run_id),
+                    _optional_identifier(forked_from_run_id),
+                    _non_negative_int(fork_event_sequence),
+                    _non_negative_int(fork_message_boundary),
                     source,
                     _optional_identifier(source_id),
                     (
@@ -313,6 +327,14 @@ def _optional_identifier(value: str | None) -> str | None:
     return _required_identifier(value, "identifier")
 
 
+def _non_negative_int(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError("value must be a non-negative integer")
+    return value
+
+
 async def _require_row(database: aiosqlite.Connection, run_id: str) -> Run:
     cursor = await database.execute(
         "SELECT * FROM runs WHERE run_id = ?",
@@ -345,6 +367,21 @@ def _run_from_row(row: aiosqlite.Row) -> Run:
         error=row["error"],
         stop_reason=row["stop_reason"],
         recovered_from_run_id=row["recovered_from_run_id"],
+        forked_from_run_id=(
+            row["forked_from_run_id"]
+            if "forked_from_run_id" in row.keys()
+            else None
+        ),
+        fork_event_sequence=(
+            row["fork_event_sequence"]
+            if "fork_event_sequence" in row.keys()
+            else None
+        ),
+        fork_message_boundary=(
+            row["fork_message_boundary"]
+            if "fork_message_boundary" in row.keys()
+            else None
+        ),
         source=row["source"] if "source" in row.keys() else None,
         source_id=(
             row["source_id"] if "source_id" in row.keys() else None

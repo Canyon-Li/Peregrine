@@ -30,9 +30,10 @@ from app.agent.events import (
 )
 from app.agent.result import AgentResult, AgentStopReason
 from app.models.types import AgentMode, Message, MessageRole
-from app.run.models import RunStatus
+from app.run.models import TERMINAL_STATUSES, RunStatus
 from app.trace import SQLiteTraceEventHandler, SQLiteTraceStore
 
+from .fork import plan_fork
 from .inputs import ConversationSource, TriggerContext
 from .store import SQLiteConversationStore
 
@@ -414,6 +415,212 @@ class ConversationService:
 
         run = await self._run_manager.get_run(run_id)
         return run is not None and run.status.value == "running"
+
+    # ------------------------------------------------------------------
+    # fork（时光机：从任意终态 Run 的任意事件点重开一条岔路）
+    # ------------------------------------------------------------------
+
+    async def fork(
+        self,
+        run_id: str,
+        *,
+        event_sequence: int,
+        instruction: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        trigger: TriggerContext | None = None,
+        event_handler: AgentEventHandler | None = None,
+        on_run_started: Any | None = None,
+    ) -> DispatchResult:
+        """从某个终态 Run 的某个 Trace 事件点分叉出新 Run 并完整执行。
+
+        语义（见 .scratch/trace-time-machine/spec.md）：
+
+        - 源会话与源 Run 一个字节都不改；历史截断到分叉点对应的消息边界，
+          复制前缀到一个新会话；
+        - 边界现场推导一次（Trace 事件 → 消息的映射），并随分叉 Run 持久化
+          （``fork_message_boundary``）；
+        - 新会话的滚动摘要基于截断后的历史重建：源摘要覆盖的前缀仍落在截断
+          范围内时原样沿用（内容不包含“未来”），否则丢弃（不含分叉点之后的
+          任何内容，后续由常规摘要链路按需重建）；
+        - 新 Run 的用户输入 = 改写指令（若有）> 源 Run 原始输入（分叉点早于
+          第一条产物消息时）> 缺省续跑指令；
+        - ``provider / model`` 覆盖只对这个 Run 生效（按启动参数解析 Runtime），
+          不改全局配置；
+        - 工具照常走审批门控：新 Run / 新会话意味着不继承源会话的放行规则；
+        - 预算与用量独立入账（Run 天然是独立预算与 Trace 账本单位）；
+        - 分叉 Run 记录父 Run + 分叉点（运行库与 Trace 库两侧可查）。
+        """
+
+        source_run = await self._run_manager.get_run(run_id)
+        if source_run is None:
+            raise KeyError(f"Run 不存在：{run_id}")
+        if source_run.status not in TERMINAL_STATUSES:
+            raise ValueError(
+                f"only a terminal run can be forked: {run_id} "
+                f"({source_run.status.value})"
+            )
+        source_conversation_id = source_run.conversation_id
+        if source_conversation_id is None:
+            raise ValueError(
+                f"run {run_id} has no conversation history to fork from"
+            )
+        trigger = trigger or TriggerContext(source=ConversationSource.MANUAL)
+
+        # 与源会话互斥：复制历史期间源会话不能有并发 dispatch 改写历史。
+        async with self._lock_for(source_conversation_id):
+            return await self._fork_locked(
+                source_run=source_run,
+                source_conversation_id=source_conversation_id,
+                event_sequence=event_sequence,
+                instruction=instruction,
+                provider=provider,
+                model=model,
+                trigger=trigger,
+                event_handler=event_handler,
+                on_run_started=on_run_started,
+            )
+
+    async def _fork_locked(
+        self,
+        *,
+        source_run: Run,
+        source_conversation_id: str,
+        event_sequence: int,
+        instruction: str | None,
+        provider: str | None,
+        model: str | None,
+        trigger: TriggerContext,
+        event_handler: AgentEventHandler | None,
+        on_run_started: Any | None,
+    ) -> DispatchResult:
+        # 1) 加载源历史 + 源 Run 事件，现场推导分叉点对应的消息边界。
+        source_messages = tuple(
+            await self._conversation_store.load_messages(source_conversation_id)
+        )
+        events = await self._trace_store.load_events(source_run.id)
+        plan = plan_fork(
+            events=events,
+            messages=source_messages,
+            fork_event_sequence=event_sequence,
+            user_message=source_run.user_message,
+            instruction=instruction,
+        )
+        truncated = source_messages[: plan.boundary]
+
+        # 2) 新会话摘要：源摘要覆盖的前缀仍在截断范围内则沿用，否则丢弃。
+        summary_state = None
+        if self._summary_store is not None:
+            source_summary = await self._summary_store.load(
+                source_conversation_id
+            )
+            if (
+                source_summary is not None
+                and source_summary.covered_message_count <= plan.boundary
+            ):
+                summary_state = source_summary
+
+        # 3) 复制截断后的前缀为新会话（源会话原封不动）。
+        source_conversation = await self._conversation_store.get(
+            source_conversation_id
+        )
+        title = (
+            f"{source_conversation.title}（分叉）"
+            if source_conversation is not None
+            else "分叉会话"
+        )
+        fork_conversation = await self._conversation_store.create(
+            title=title,
+            messages=truncated,
+        )
+        # 沿用的摘要立即落库到新会话（内容只覆盖截断范围内的前缀，不含
+        # 分叉点之后的信息）；Run 结束后由 result.summary_state 覆盖。
+        if self._summary_store is not None and summary_state is not None:
+            await self._summary_store.save(fork_conversation.id, summary_state)
+
+        # 新会话的 load → Run → 写回全程持有其会话锁：分叉 Run 执行期间
+        # 若有并发 dispatch 指向新会话（如前端拿到广播的 conversation_id），
+        # 会被串行化到写回完成之后，避免 replace_messages 互相覆盖。
+        # 4) 统一注入 Trace handler（+ 全局共享观察者 + 本次额外观察者）。
+        trace_handler = SQLiteTraceEventHandler(self._trace_store)
+        handlers: list[AgentEventHandler] = [trace_handler]
+        if self._shared_event_handler is not None:
+            handlers.append(self._shared_event_handler)
+        if event_handler is not None:
+            handlers.append(event_handler)
+        handler: AgentEventHandler = (
+            CompositeEventHandler(*handlers)
+            if len(handlers) > 1
+            else handlers[0]
+        )
+
+        async with self._lock_for(fork_conversation.id):
+            # 5) 启动分叉 Run（记录父 Run + 分叉点；provider/model 覆盖只影响
+            # 本次执行），并同步 Trace 侧冗余血缘。
+            fork_run_id, _ = await self._run_manager.start(
+                plan.user_input,
+                conversation_id=fork_conversation.id,
+                history=truncated,
+                summary_state=summary_state,
+                event_handler=handler,
+                forked_from_run_id=source_run.id,
+                fork_event_sequence=event_sequence,
+                fork_message_boundary=plan.boundary,
+                provider=provider,
+                model=model,
+                source=trigger.source.value,
+                # 分叉沿用源 Run 的执行模式。
+                mode=source_run.mode,
+            )
+            try:
+                await self._trace_store.set_fork_lineage(
+                    fork_run_id,
+                    forked_from_run_id=source_run.id,
+                    fork_event_sequence=event_sequence,
+                    conversation_id=fork_conversation.id,
+                )
+            except Exception:
+                # 运行库是血缘事实源；Trace 侧冗余写失败不阻断分叉。
+                logger.warning(
+                    "trace fork lineage write failed for run %s",
+                    fork_run_id,
+                    exc_info=True,
+                )
+            if on_run_started is not None:
+                await on_run_started(fork_run_id)
+            try:
+                forked_run = await self._run_manager.wait(fork_run_id)
+            except KeyboardInterrupt:
+                # 用户 Ctrl+C：取消正在执行的分叉 Run（不残留 task），向上传播。
+                try:
+                    await self._run_manager.cancel(fork_run_id)
+                except (ValueError, KeyError):
+                    pass
+                raise
+            result = self._run_manager.result(fork_run_id)
+            if result is None:
+                raise RuntimeError("RunManager 未返回最终 AgentResult")
+
+            # 6) 把分叉 Run 的完整 history 写回新会话（保存最新 Summary）。
+            await self._conversation_store.replace_messages(
+                fork_conversation.id,
+                result.messages,
+            )
+            if (
+                self._summary_store is not None
+                and result.summary_state is not None
+            ):
+                await self._summary_store.save(
+                    fork_conversation.id,
+                    result.summary_state,
+                )
+
+            return DispatchResult(
+                run=forked_run,
+                result=result,
+                trigger=trigger,
+                conversation_id=fork_conversation.id,
+            )
 
 
 __all__ = ["ConversationService", "DispatchResult"]

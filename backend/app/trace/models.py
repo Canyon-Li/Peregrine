@@ -31,6 +31,9 @@ class AgentRunTrace(BaseModel):
     completed_at: datetime | None = None
     provider: str | None = None
     model: str | None = None
+    # fork 血缘（运行库 runs 表的冗余镜像，便于 Trace 时间线直接标注分叉点）。
+    forked_from_run_id: str | None = None
+    fork_event_sequence: int | None = Field(default=None, ge=0)
     steps: int = Field(default=0, ge=0)
     stop_reason: AgentStopReason | None = None
     input_tokens: int = Field(default=0, ge=0)
